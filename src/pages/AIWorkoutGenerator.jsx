@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
+import { hasAirtpGenieAccess } from "@/lib/proCheck";
 import { toast } from 'sonner';
 import { DragDropContext, Droppable, Draggable } from '@hello-pangea/dnd';
 import { Slider } from "@/components/ui/slider";
@@ -84,7 +85,7 @@ export default function AIWorkoutGenerator() {
         const currentUser = await base44.auth.me();
         setUser(currentUser);
         
-        const isPro = currentUser.is_pro === true || currentUser.subscription_status === 'pro' || currentUser.role === 'admin';
+        const isPro = hasAirtpGenieAccess(currentUser); // Pro or $1.99 Starter Pack (2026-12-10)
         if (!isPro) {
           toast.error('AI Workout Generator is a PRO feature');
           navigate(createPageUrl("Pricing"));

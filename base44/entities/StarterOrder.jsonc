@@ -1,0 +1,34 @@
+{
+  "name": "StarterOrder",
+  "type": "object",
+  "description": "One Starter Pack checkout attempt. Written only by backend functions (service role). Buyers see their status through the starterCheckout function, never by reading this table.",
+  "properties": {
+    "order_ref":        { "type": "string", "description": "Internal order reference, sent to Stripe as metadata.order_ref and used as the GA4 transaction_id" },
+    "user_id":          { "type": "string", "description": "Account that started checkout" },
+    "status":           { "type": "string", "enum": ["pending", "paid", "canceled", "rejected"], "default": "pending" },
+    "stripe_mode":      { "type": "string", "description": "test or live" },
+    "stripe_session_id":{ "type": "string" },
+    "stripe_event_id":  { "type": "string", "description": "Event that marked it paid (first one wins)" },
+    "price_id":         { "type": "string" },
+    "amount_total":     { "type": "number", "description": "Cents" },
+    "currency":         { "type": "string" },
+    "reject_reason":    { "type": "string" },
+    "ga_client_id":     { "type": "string", "description": "Only when the visitor allowed analytics cookies" },
+    "ga_session_id":    { "type": "string" },
+    "ga_purchase_sent": { "type": "boolean", "default": false },
+    "utm_source":       { "type": "string" },
+    "utm_medium":       { "type": "string" },
+    "utm_campaign":     { "type": "string" },
+    "utm_content":      { "type": "string" },
+    "utm_term":         { "type": "string" },
+    "guest_result":     { "type": "object", "description": "Guest first-set result: level, exercise, reps, mode (ai|manual). No video, no images." },
+    "paid_at":          { "type": "string", "format": "date-time" }
+  },
+  "required": ["order_ref", "user_id", "status"],
+  "rls": {
+    "create": { "user_condition": { "role": "admin" } },
+    "read":   { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}
