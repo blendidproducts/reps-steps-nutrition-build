@@ -1,19 +1,22 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
 
 /**
- * stripeStarterWebhook — Starter Pack, STAGING / Stripe TEST MODE only.
+ * stripeStarterWebhook — Pro first-month offer ($1.99, then $9.99/mo),
+ * STAGING / Stripe TEST MODE only.
  * Added 2026-12-10. Separate from stripeWebhook (live Pro), which is unchanged.
  *
  * Stripe (test mode) → Developers → Webhooks → endpoint:
  *   https://<app host>/api/functions/stripeStarterWebhook
- *   events: checkout.session.completed, checkout.session.async_payment_succeeded
+ *   events: checkout.session.completed, checkout.session.async_payment_succeeded,
+ *           customer.subscription.deleted
  *
  * Grants access only when ALL hold:
  *   - signature valid (STRIPE_TEST_WEBHOOK_SECRET), event is test mode
  *   - payment_status is "paid"
  *   - the session is the one recorded on the order (metadata.order_ref)
  *   - client_reference_id is the order's account
- *   - amount 199 USD and the only line item is STARTER_PACK_PRICE_ID × 1
+ *   - mode subscription, amount 199 USD (9.99 − 8.00 coupon) and the only
+ *     line item is STARTER_PACK_PRICE_ID × 1
  * Repeat deliveries: an order already "paid" returns 200 and does nothing,
  * so access is granted once and exactly one GA4 purchase is sent per order.
  *
@@ -66,7 +69,7 @@ async function sendGaPurchase(order: any) {
     transaction_id: order.order_ref,
     value: 1.99,
     currency: 'USD',
-    items: [{ item_id: 'starter_pack', item_name: 'Starter Pack', price: 1.99, quantity: 1 }],
+    items: [{ item_id: 'pro_first_month', item_name: 'Pro first month', price: 1.99, quantity: 1 }],
     engagement_time_msec: 1,
     funnel: 'guest_genie',
     funnel_env: 'staging',
@@ -95,6 +98,23 @@ Deno.serve(async (req) => {
     }
     const event = JSON.parse(body);
     if (event.livemode) return Response.json({ ignored: 'live event sent to staging endpoint' });
+    // Test-mode cancellation of an offer subscription → back to free.
+    if (event.type === 'customer.subscription.deleted') {
+      const sub = event.data?.object || {};
+      const ref = sub.metadata?.order_ref;
+      if (!ref) return Response.json({ ignored: 'not an offer subscription' });
+      const base44c = createClientFromRequest(req);
+      const [o] = await base44c.asServiceRole.entities.StarterOrder.filter({ order_ref: ref });
+      if (!o) return Response.json({ ignored: 'unknown order' });
+      const [u] = await base44c.asServiceRole.entities.User.filter({ id: o.user_id });
+      const products = (Array.isArray(u?.active_products) ? u.active_products : []).filter((p: string) => p !== 'pro_monthly');
+      await base44c.asServiceRole.entities.User.update(o.user_id, {
+        starter_pack_access: false,
+        active_products: products,
+        ...(products.length ? {} : { subscription_status: 'free' }),
+      });
+      return Response.json({ cancelled: ref });
+    }
     if (event.type !== 'checkout.session.completed' && event.type !== 'checkout.session.async_payment_succeeded') {
       return Response.json({ ignored: event.type });
     }
@@ -118,6 +138,7 @@ Deno.serve(async (req) => {
     };
     if (session.id !== order.stripe_session_id) return reject('session_mismatch');
     if (!session.client_reference_id || session.client_reference_id !== order.user_id) return reject('account_mismatch');
+    if (session.mode !== 'subscription') return reject('mode_mismatch');
     if (session.amount_total !== 199 || (session.currency || '').toLowerCase() !== 'usd') return reject('amount_mismatch');
     const items = await lineItems(session.id);
     if (items.length !== 1 || items[0]?.price?.id !== PRICE_ID || items[0]?.quantity !== 1) return reject('price_mismatch');
@@ -131,8 +152,16 @@ Deno.serve(async (req) => {
     const [fresh] = await orders.filter({ order_ref: ref });
     if (fresh?.stripe_event_id !== event.id) return Response.json({ duplicate: true, order_ref: ref });
 
-    // ⚠ Entitlement pending Jace's approval: one flag on the User record.
+    // Entitlement: Pro (decided pending Jace's card answer 2026-12-10), recorded
+    // the same way the live stripeWebhook records pro_monthly so the live
+    // cancellation path also recognises it.
+    const [buyer] = await base44.asServiceRole.entities.User.filter({ id: order.user_id });
+    const products = [...new Set([...(Array.isArray(buyer?.active_products) ? buyer.active_products : []), 'pro_monthly'])];
     await base44.asServiceRole.entities.User.update(order.user_id, {
+      subscription_status: 'pro',
+      active_products: products,
+      stripe_customer_id: session.customer,
+      subscription_start_date: buyer?.subscription_start_date || new Date().toISOString(),
       starter_pack_access: true,
       starter_pack_order_ref: ref,
     });

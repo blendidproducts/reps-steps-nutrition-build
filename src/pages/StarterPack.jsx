@@ -16,7 +16,7 @@ import {
   loadStarterContext, initFunnelAnalytics, trackFunnel, onceFlag, consentedIds, starterTrail,
 } from "@/lib/funnelAnalytics";
 
-const ITEM = { item_id: "starter_pack", item_name: "Starter Pack", price: 1.99, quantity: 1 };
+const ITEM = { item_id: "pro_first_month", item_name: "Pro first month", price: 1.99, quantity: 1 };
 const NEW_ACCOUNT_WINDOW_MS = 30 * 60 * 1000;
 
 export default function StarterPack() {
@@ -146,26 +146,26 @@ export default function StarterPack() {
 
       {hasAccess ? (
         <div className="rounded-3xl border-2 border-[#00e5ff] bg-[#00e5ff]/5 p-5">
-          <h2 className="text-2xl font-black mb-2">You're in. Starter Pack unlocked.</h2>
-          <p className="text-white/70 text-sm mb-5">3 progressive beginner outdoor workouts with AI rep tracking.</p>
+          <h2 className="text-2xl font-black mb-2">You're in. Pro is unlocked.</h2>
+          <p className="text-white/70 text-sm mb-5">AiRTP rep tracking and Workout Genie are ready. Your first month is $1.99, then $9.99/month. Cancel anytime.</p>
           <button type="button" onClick={() => navigate(createPageUrl("Home"))}
             className="w-full min-h-[56px] rounded-2xl bg-[#00e5ff] text-[#020817] font-black text-lg">Go to my workouts</button>
         </div>
       ) : orderStatus !== "checking" && (
         <div className="rounded-3xl border-2 border-[#00e5ff] bg-[#00e5ff]/5 p-5">
           <div className="flex items-baseline justify-between mb-1">
-            <h2 className="text-2xl font-black">Starter Pack</h2>
+            <h2 className="text-2xl font-black">Reps &amp; Steps Pro</h2>
             <span className="text-2xl font-black">$1.99</span>
           </div>
-          <p className="text-white/60 text-xs mb-3">One-time payment · USD · test mode</p>
+          <p className="text-white/60 text-xs mb-3">First month $1.99, then $9.99/month · cancel anytime · test mode</p>
           <ul className="space-y-2 text-white/85 mb-5 text-sm">
-            <li>✓ 3 progressive beginner outdoor workouts</li>
-            <li>✓ AI rep tracking on every set</li>
+            <li>✓ AiRTP: AI rep tracking on every set</li>
+            <li>✓ Workout Genie builds your next workouts</li>
             <li>✓ Picks up from your first result</li>
           </ul>
           <button type="button" onClick={checkout} disabled={busy}
             className="w-full min-h-[56px] rounded-2xl bg-[#00e5ff] text-[#020817] font-black text-lg disabled:opacity-50">
-            {busy ? "Opening checkout…" : "Get the Starter Pack"}
+            {busy ? "Opening checkout…" : "Start Pro for $1.99"}
           </button>
           {error && <p className="text-red-300 text-sm mt-3">{error}</p>}
           <button type="button" onClick={() => navigate(createPageUrl("Home"))}

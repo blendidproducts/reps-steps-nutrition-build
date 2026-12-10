@@ -1,7 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
 
 /**
- * starterCheckout — Starter Pack ($1.99 one time), STAGING / Stripe TEST MODE.
+ * starterCheckout — Pro first-month offer ($1.99 first month, then $9.99/mo),
+ * STAGING / Stripe TEST MODE. (Was a one-time $1.99 Starter Pack until 2026-12-10.)
  * Added 2026-12-10 for the guest Workout Genie funnel. Does not touch Pro checkout.
  *
  * POST { action: "create", guest_result?, utm?, ga_client_id?, ga_session_id? }
@@ -16,14 +17,17 @@ import { createClientFromRequest } from 'npm:@base44/sdk@0.8.44';
  *
  * Secrets (Base44 → Settings → Secrets):
  *   STRIPE_TEST_SECRET_KEY   sk_test_…  (a live key is refused)
- *   STARTER_PACK_PRICE_ID    price_…    (test-mode Price: $1.99 USD, one time)
+ *   STARTER_PACK_PRICE_ID    price_…    (test-mode Price: $9.99 USD / month)
+ *   STARTER_PACK_COUPON_ID   coupon id  (test-mode coupon: $8.00 off, duration once)
  *   APP_BASE_URL             https://repsandstepsartp.base44.app
  */
 
 const STRIPE_KEY = Deno.env.get('STRIPE_TEST_SECRET_KEY') || '';
 const PRICE_ID = Deno.env.get('STARTER_PACK_PRICE_ID') || '';
 const APP_BASE_URL = (Deno.env.get('APP_BASE_URL') || 'https://repsandstepsartp.base44.app').replace(/\/$/, '');
-const EXPECTED_AMOUNT = 199;
+const COUPON_ID = Deno.env.get('STARTER_PACK_COUPON_ID') || '';
+const EXPECTED_AMOUNT = 999;        // $9.99 / month
+const EXPECTED_COUPON_OFF = 800;    // $8.00 off the first invoice → $1.99
 const EXPECTED_CURRENCY = 'usd';
 
 const clip = (v: unknown, n = 100) => (typeof v === 'string' ? v.slice(0, n) : undefined);
@@ -70,13 +74,22 @@ Deno.serve(async (req) => {
       return Response.json({ error: 'Starter Pack checkout is staging-only: set a Stripe TEST secret key.' }, { status: 503 });
     }
     if (!PRICE_ID) return Response.json({ error: 'STARTER_PACK_PRICE_ID is not set' }, { status: 503 });
-    if (user.starter_pack_access === true) return Response.json({ already: true });
+    if (!COUPON_ID) return Response.json({ error: 'STARTER_PACK_COUPON_ID is not set' }, { status: 503 });
+    if (user.starter_pack_access === true || ['pro', 'pro_lifetime'].includes(user.subscription_status) || user.role === 'admin') {
+      return Response.json({ already: true });
+    }
 
     // Check the Price before sending anyone to pay for it.
     const price = await stripe(`prices/${encodeURIComponent(PRICE_ID)}`);
-    if (price.livemode || price.type !== 'one_time' || price.unit_amount !== EXPECTED_AMOUNT || price.currency !== EXPECTED_CURRENCY || !price.active) {
-      console.error('Starter price mismatch', { id: price.id, livemode: price.livemode, type: price.type, amount: price.unit_amount, currency: price.currency, active: price.active });
-      return Response.json({ error: 'Starter Pack price is misconfigured' }, { status: 503 });
+    if (price.livemode || price.type !== 'recurring' || price.recurring?.interval !== 'month' || price.recurring?.interval_count !== 1
+        || price.unit_amount !== EXPECTED_AMOUNT || price.currency !== EXPECTED_CURRENCY || !price.active) {
+      console.error('Offer price mismatch', { id: price.id, livemode: price.livemode, type: price.type, recurring: price.recurring, amount: price.unit_amount, currency: price.currency, active: price.active });
+      return Response.json({ error: 'Offer price is misconfigured' }, { status: 503 });
+    }
+    const coupon = await stripe(`coupons/${encodeURIComponent(COUPON_ID)}`);
+    if (coupon.livemode || !coupon.valid || coupon.amount_off !== EXPECTED_COUPON_OFF || coupon.currency !== EXPECTED_CURRENCY || coupon.duration !== 'once') {
+      console.error('Offer coupon mismatch', { id: coupon.id, livemode: coupon.livemode, valid: coupon.valid, amount_off: coupon.amount_off, duration: coupon.duration });
+      return Response.json({ error: 'Offer coupon is misconfigured' }, { status: 503 });
     }
 
     const utm = body.utm && typeof body.utm === 'object' ? body.utm : {};
@@ -103,14 +116,16 @@ Deno.serve(async (req) => {
     const session = await stripe('checkout/sessions', {
       method: 'POST',
       form: {
-        mode: 'payment',
+        mode: 'subscription',
+        'discounts[0][coupon]': COUPON_ID,
         'line_items[0][price]': PRICE_ID,
         'line_items[0][quantity]': '1',
         client_reference_id: user.id,
         customer_email: user.email,
         'metadata[order_ref]': order_ref,
         'metadata[product_key]': 'starter_pack',
-        'payment_intent_data[metadata][order_ref]': order_ref,
+        'subscription_data[metadata][order_ref]': order_ref,
+        'subscription_data[metadata][product_key]': 'pro_monthly',
         success_url: `${back}&checkout=success`,
         cancel_url: `${back}&checkout=canceled`,
       },
