@@ -309,8 +309,12 @@ Deno.serve(async (req) => {
 
       const users = await base44.asServiceRole.entities.User.filter({ stripe_customer_id: customerId });
       if (users.length === 0) {
-        console.error(`No user for cancellation. customer=${customerId}`);
-        return Response.json({ error: "User not found" }, { status: 404 });
+        // 2026-12-10: was a 404, which made Stripe retry the same event for
+        // 3 days (Dec 1–4 deliveries). A retry can't find a user that isn't
+        // linked, so acknowledge with 200 and log the customer for a manual
+        // check in Stripe → Customers.
+        console.error(`No user for cancellation. customer=${customerId} subscription=${subscription.id}`);
+        return Response.json({ received: true, warning: "No user linked to this Stripe customer; nothing revoked" });
       }
       const user = users[0];
 
