@@ -2,6 +2,6 @@
 // The stamp matches the commit message of the deploy that produced it, so the
 // string shown in the app can be found directly in git log.
 export const BUILD = {
-  stamp: "2026-12-10 17:01",
-  iso: "2026-12-11T01:01:56Z",
+  stamp: "2026-12-11 09:53",
+  iso: "2026-12-11T17:53:13Z",
 };

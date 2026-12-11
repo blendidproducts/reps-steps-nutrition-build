@@ -159,44 +159,44 @@ function ActiveSession({ stretches, onClose }) {
   const restTime = 10;
 
   useEffect(() => {
-    if (isRunning) {
-      timerRef.current = setInterval(() => {
-        setTimeLeft(t => {
-          if (t <= 1) {
-            clearInterval(timerRef.current);
-            beep(phase === "rest" ? 988 : 660, 0.4, 0.25); // transition tone
-            handleNext();
-            return 0;
-          }
-          if (t <= 4) beep(880, 0.08, 0.14); // last few-second ticks
-          return t - 1;
-        });
-      }, 1000);
-    } else {
-      clearInterval(timerRef.current);
-    }
-    return () => clearInterval(timerRef.current);
-  }, [isRunning, idx, set, phase]);
+    if (!isRunning || phase === "done") return;
+    // One timeout per second. handleNext must never run inside a state updater:
+    // React may run an updater twice, which skipped or repeated sets.
+    timerRef.current = setTimeout(() => {
+      if (timeLeft <= 1) {
+        beep(phase === "rest" ? 988 : 660, 0.4, 0.25); // transition tone
+        handleNext();
+      } else {
+        if (timeLeft <= 4) beep(880, 0.08, 0.14); // last few-second ticks
+        setTimeLeft(timeLeft - 1);
+      }
+    }, 1000);
+    return () => clearTimeout(timerRef.current);
+  }, [isRunning, idx, set, phase, timeLeft]);
 
   const handleNext = () => {
-    clearInterval(timerRef.current);
+    clearTimeout(timerRef.current);
+    if (phase === "done") return;
     if (phase === "stretch") {
       if (set < totalSets) {
         setPhase("rest");
         setTimeLeft(restTime);
       } else {
         if (idx + 1 < stretches.length) {
-          setIdx(i => i + 1);
+          setIdx(idx + 1);
           setSet(1);
           setPhase("stretch");
           setTimeLeft(stretches[idx + 1]?.hold || 30);
         } else {
+          // Return here: the setIsRunning(true) below used to restart the timer
+          // on a finished session, adding "Set 4 of 3", 5 of 3, and so on.
           setIsRunning(false);
           setPhase("done");
+          return;
         }
       }
     } else {
-      setSet(s => s + 1);
+      setSet(set + 1);
       setPhase("stretch");
       setTimeLeft(current?.hold || 30);
     }
