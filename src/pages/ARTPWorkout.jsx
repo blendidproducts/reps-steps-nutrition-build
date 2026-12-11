@@ -19,7 +19,7 @@ import { useNavigate } from "react-router-dom";
 import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
 import { User } from "@/entities/User";
-import { checkIsPro } from "@/lib/proCheck";
+import { hasAirtpGenieAccess } from "@/lib/proCheck";
 import { motion, AnimatePresence } from "framer-motion";
 import RepTracker, { releaseSharedCamera } from "@/components/workout/RepTracker";
 // Auto Track (2026-10-29): live camera on the get-ready card, hands-free start.
@@ -2987,7 +2987,7 @@ export default function ARTPWorkout() {
 
   useEffect(() => {
     User.me()
-      .then(u => setIsPro(checkIsPro(u)))
+      .then(u => setIsPro(hasAirtpGenieAccess(u)))
       .catch(() => setIsPro(false))
       .finally(() => setChecking(false));
   }, []);

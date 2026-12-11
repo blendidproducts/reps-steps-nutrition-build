@@ -12,6 +12,7 @@ import ProgramStatusStrip from "@/components/ProgramStatusStrip";
 import { featuredChallenge } from "@/lib/fitnessTests";
 import { todaysRoutine, LEVELS, LEVEL_LABEL } from "@/lib/quickWorkouts";
 import { createQuickWorkout } from "@/lib/programDay";
+import { loadAssessment, assessmentSkipped } from "@/lib/assessment";
 const FitnessQuiz = React.lazy(() => import("@/components/FitnessQuiz"));
 const MuscleRecovery = React.lazy(() => import("@/components/recovery/MuscleRecovery"));
 
@@ -216,6 +217,7 @@ export default function Home() {
   const [recommendedProgram, setRecommendedProgram] = useState(null);
   const [activeProgram, setActiveProgram] = useState(null);
   const [user, setUser] = useState(null);
+  const [assessment] = useState(() => loadAssessment());
 
   const logoUrl = "https://qtrypzzcjebvfcihiynt.supabase.co/storage/v1/object/public/base44-prod/public/68c0ea2d30925fc79e7bb2af/d1545e30c_repsandsteps_main_logo_2.png";
   const bannerUrl = "https://qtrypzzcjebvfcihiynt.supabase.co/storage/v1/object/public/base44-prod/public/68c0ea2d30925fc79e7bb2af/8866d855e_repsandSteps_name_banner.png";
@@ -224,9 +226,21 @@ export default function Home() {
     loadUser();
   }, []);
 
+  /* 2026-12-09, JT: the assessment is the first thing a new user sees.
+     Redirect once if this device has no result and the user didn't skip it.
+     Existing accounts (quiz already done, or an assessment saved on the
+     account) go straight to Home and get the card below instead. */
+  const firstVisitRedirect = (currentUser) => {
+    if (assessment || assessmentSkipped()) return false;
+    if (currentUser && (currentUser.quiz_completed || currentUser.assessment)) return false;
+    navigate(createPageUrl("Assessment"), { replace: true });
+    return true;
+  };
+
   const loadUser = async () => {
     try {
       const currentUser = await base44.auth.me();
+      if (firstVisitRedirect(currentUser)) return;
       setUser(currentUser);
       setIsPro(currentUser.is_pro === true || currentUser.subscription_status === 'pro' || currentUser.role === 'admin');
       
@@ -256,6 +270,7 @@ export default function Home() {
       }
     } catch (error) {
       console.log('User not logged in');
+      if (firstVisitRedirect(null)) return;
     }
     setIsLoading(false);
   };
@@ -394,6 +409,29 @@ export default function Home() {
         );
       })()}
 
+      {/* ── STARTING ASSESSMENT (2026-12-09, JT: "one of the main features") ─ */}
+      <MajorCard
+        color="#00e5ff" dark={["#06343d", "#04222b", "#020f14"]}
+        icon={<Target className="w-8 h-8 text-white" />}
+        kicker={assessment ? `Your level: ${LEVEL_LABEL[assessment.overall] || "—"}` : "Start here · about 3 minutes"}
+        title={assessment ? "Retake Your Assessment" : "Take the Assessment"}
+        line={assessment
+          ? "See how far you've come. Retake it every 4 weeks."
+          : "Push-ups, air squats, burpees. Find your starting level and your first workout."}
+        cta={assessment ? "RETAKE ASSESSMENT" : "START MY ASSESSMENT"}
+        onClick={() => navigate(createPageUrl("Assessment"))}
+      >
+        <div className="grid grid-cols-3 gap-2 mt-4">
+          {[["💪", "Push-ups", "pushups"], ["🦵", "Air squats", "squats"], ["🔥", "Burpees", "burpees"]].map(([e, label, k]) => (
+            <div key={k} className="rounded-xl px-2 py-2 text-center"
+              style={{ background: "rgba(0,229,255,0.08)", border: "1px solid rgba(0,229,255,0.30)" }}>
+              <span className="block text-lg leading-none">{assessment ? assessment[k] : e}</span>
+              <span className="block text-[10px] text-gray-400 mt-1">{label}{assessment && k === "burpees" ? ` /${assessment.burpeeSeconds}s` : ""}</span>
+            </div>
+          ))}
+        </div>
+      </MajorCard>
+
       {/* ── THE THREE MAIN ACTIONS (2026-11-13) ─────────────────────────── */}
       <MajorCard
         color="#a855f7" dark={["#2a0f4a", "#1a0a30", "#0b0418"]}
@@ -405,33 +443,36 @@ export default function Home() {
         onClick={() => navigate(createPageUrl("AIWorkoutGenerator"))}
       />
 
-      <MajorCard
-        color="#00a9ff" dark={["#0b2742", "#071a2e", "#03101c"]}
-        icon={<ClipboardCheck className="w-8 h-8 text-white" />}
-        kicker="Military · first responder · custom"
-        title="Fitness Tests"
-        line="Find out where you actually stand. Scored, timed, recorded."
-        cta="TAKE A FITNESS TEST"
-        onClick={() => navigate(createPageUrl("FitnessTest"))}
-      >
-        <div className="grid grid-cols-3 gap-2 mt-4">
-          {[
-            { key: "military", label: "MILITARY", sub: "Every branch + heroes" },
-            { key: "repsandsteps", label: "REPS & STEPS", sub: "Your output score" },
-            { key: "custom", label: "CUSTOM", sub: "Build your own" },
-          ].map((g) => (
-            <button
-              key={g.key}
-              onClick={(e) => { e.stopPropagation(); navigate(`${createPageUrl("FitnessTest")}?group=${g.key}`); }}
-              className="text-left rounded-xl px-2.5 py-2 min-h-[52px] transition-colors hover:bg-white/10"
-              style={{ background: "rgba(0,169,255,0.10)", border: "1px solid rgba(0,169,255,0.30)" }}
-            >
-              <span className="block text-[11px] font-bold tracking-widest text-[#7fd4ff]">{g.label}</span>
-              <span className="block text-[10px] text-gray-400 leading-tight mt-0.5">{g.sub}</span>
-            </button>
-          ))}
+      {/* Fitness Tests — made smaller 2026-12-09 (JT) so the assessment leads.
+          One slim row plus the three group shortcuts. */}
+      <div className="px-6 mb-4">
+        <div className="rounded-2xl p-3.5" style={{ background: "linear-gradient(135deg, #0b2742, #03101c)", border: "1px solid rgba(0,169,255,0.45)" }}>
+          <button onClick={() => navigate(createPageUrl("FitnessTest"))} className="w-full flex items-center gap-3 text-left">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style={{ background: "linear-gradient(135deg, #00a9ff, #0b2742)" }}>
+              <ClipboardCheck className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-white font-black leading-tight">Fitness Tests</p>
+              <p className="text-[12px] text-gray-400 leading-tight">Military · first responder · custom — scored</p>
+            </div>
+            <ChevronRight className="w-5 h-5 text-[#7fd4ff]" />
+          </button>
+          <div className="grid grid-cols-3 gap-2 mt-3">
+            {[
+              { key: "military", label: "MILITARY" },
+              { key: "repsandsteps", label: "REPS & STEPS" },
+              { key: "custom", label: "CUSTOM" },
+            ].map((g) => (
+              <button key={g.key}
+                onClick={() => navigate(`${createPageUrl("FitnessTest")}?group=${g.key}`)}
+                className="rounded-lg py-2 min-h-[40px] text-[10px] font-bold tracking-widest text-[#7fd4ff]"
+                style={{ background: "rgba(0,169,255,0.10)", border: "1px solid rgba(0,169,255,0.30)" }}>
+                {g.label}
+              </button>
+            ))}
+          </div>
         </div>
-      </MajorCard>
+      </div>
 
       <MajorCard
         color="#22c55e" dark={["#0f3d24", "#0a2818", "#041209"]}

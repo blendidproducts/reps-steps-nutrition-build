@@ -59,6 +59,8 @@ const ContentAudit        = React.lazy(() => import('./pages/ContentAudit'));
 const Guides              = React.lazy(() => import('./pages/Guides'));
 const FitnessTest         = React.lazy(() => import('./pages/FitnessTest'));
 const MovementTrainer     = React.lazy(() => import('./pages/MovementTrainer'));
+const Assessment          = React.lazy(() => import('./pages/Assessment'));
+const StarterPack         = React.lazy(() => import('./pages/StarterPack')); // guest funnel, staging (2026-12-10)
 
 export const PAGES = {
   "AIWorkoutGenerator":  AIWorkoutGenerator,
@@ -108,7 +110,9 @@ export const PAGES = {
   "ContentAudit":        ContentAudit,
   "Guides":              Guides,
   "FitnessTest":         FitnessTest,
+  "Assessment":          Assessment,
   "MovementTrainer":     MovementTrainer,
+  "StarterPack":         StarterPack,
 };
 
 export const pagesConfig = {

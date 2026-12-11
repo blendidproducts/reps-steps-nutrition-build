@@ -17,3 +17,13 @@ export function checkIsPro(user) {
     user.role === "admin"
   );
 }
+
+/**
+ * AiRTP + Workout Genie access. Pro, OR the $1.99 Starter Pack
+ * (starter_pack_access, granted only by stripeStarterWebhook). 2026-12-10.
+ * Use this ONLY on the AiRTP and Genie gates; everything else stays checkIsPro.
+ */
+export function hasAirtpGenieAccess(user) {
+  if (!user) return false;
+  return checkIsPro(user) || user.starter_pack_access === true;
+}
