@@ -1898,7 +1898,8 @@ function ARTPWorkoutInner() {
 
       // Round 28: keep the created record's id so rep corrections made on the
       // completion screen can be written back instead of being display-only.
-      const created = await base44.entities.WorkoutSession.create({
+      // createProWorkout re-checks the Pro entitlement server-side.
+      const createdId = (await base44.functions.invoke('createProWorkout', { action: 'session', data: {
         start_time: new Date(Date.now() - finalElapsed * 1000).toISOString(),
         end_time: new Date().toISOString(),
         duration: finalElapsed,
@@ -1912,10 +1913,9 @@ function ARTPWorkoutInner() {
           walk: { count: 0, total_time: 0, total_steps: 0, total_distance_miles: 0 },
           jog:  { count: 0, total_time: 0, total_steps: 0, total_distance_miles: 0 },
           sprint: { count: 0, total_time: 0, total_steps: 0, longest_sprint: 0, shortest_sprint: 0 },
-        },
-      });
-      if (created && created.id) {
-        savedSessionIdRef.current = created.id;
+        } } })).data?.id;
+      if (createdId) {
+        savedSessionIdRef.current = createdId;
         // A correction made while the create was in flight.
         if (pendingResaveRef.current) {
           const snap = pendingResaveRef.current;

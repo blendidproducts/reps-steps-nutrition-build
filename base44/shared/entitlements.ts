@@ -34,3 +34,11 @@ export function hasNutritionAi(user) {
     user.nutrition_plan === "all_access"
   );
 }
+
+// AiRTP + AI Auto Mode access: Pro, or the $1.99 Starter Pack
+// (starter_pack_access, granted only by stripeStarterWebhook).
+// Mirrors hasAirtpGenieAccess in src/lib/proCheck.js.
+export function hasAirtpGenieAccess(user) {
+  if (!user) return false;
+  return isPro(user) || user.starter_pack_access === true;
+}

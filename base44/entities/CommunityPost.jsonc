@@ -8,7 +8,14 @@
     },
     "photo_url": {
       "type": "string",
-      "description": "URL of the shared photo"
+      "description": "URL of the shared photo (server-validated app storage URL, written by the communityPost function)",
+      "rls": {
+        "write": {
+          "user_condition": {
+            "role": "admin"
+          }
+        }
+      }
     },
     "workout_session_id": {
       "type": "string",
@@ -47,7 +54,7 @@
         "type": "string"
       },
       "default": [],
-      "description": "User emails who liked this post (server-managed)",
+      "description": "User ids who liked this post (server-managed)",
       "rls": {
         "write": {
           "user_condition": {

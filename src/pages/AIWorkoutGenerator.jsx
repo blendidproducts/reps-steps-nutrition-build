@@ -497,7 +497,13 @@ export default function AIWorkoutGenerator() {
 
     try {
       toast.loading('Creating workout...');
-      const workout = await base44.entities.Workout.create(workoutData);
+      // The Pro gate above is only a UI check; the record is created by a
+      // backend function that re-verifies the entitlement server-side.
+      const response = await base44.functions.invoke('createProWorkout', {
+        action: 'workout',
+        data: workoutData,
+      });
+      const workout = response?.data?.id ? { id: response.data.id } : null;
       
       if (!workout || !workout.id) {
         throw new Error('Workout created but no ID returned');

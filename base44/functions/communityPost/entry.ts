@@ -22,6 +22,32 @@ const sanitizeName = (name) => {
   return String(name).replace(/[<>&"']/g, '').trim().slice(0, 50);
 };
 
+/**
+ * Only accept a photo that lives in this app's own upload storage.
+ *
+ * The feed is world-readable and every viewer's browser loads photo_url, so an
+ * arbitrary URL would let any poster fire a tracking pixel at every viewer or
+ * make their browsers issue blind GETs into their own private network. The
+ * server-side SSRF guard in parseMealPlanFromUrl can't help here: the request
+ * originates on the viewer's device. Anything else is ignored.
+ */
+const STORAGE_HOST = 'qtrypzzcjebvfcihiynt.supabase.co';
+const STORAGE_PATH_PREFIX = '/storage/v1/object/public/base44-prod/';
+
+const sanitizePhotoUrl = (raw) => {
+  if (typeof raw !== 'string' || !raw) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  if (parsed.hostname !== STORAGE_HOST) return null;
+  if (!parsed.pathname.startsWith(STORAGE_PATH_PREFIX)) return null;
+  return parsed.href;
+};
+
 export default async function (req) {
   try {
     const base44 = createClientFromRequest(req);
@@ -34,7 +60,10 @@ export default async function (req) {
     // ── Create a post ───────────────────────────────────────────────────────
     if (action === 'create') {
       const caption = typeof body.caption === 'string' ? body.caption.trim().slice(0, 1000) : '';
-      const photoUrl = typeof body.photo_url === 'string' ? body.photo_url : null;
+      const photoUrl = sanitizePhotoUrl(body.photo_url);
+      if (body.photo_url && !photoUrl) {
+        return Response.json({ error: 'That photo could not be accepted. Please re-upload it.' }, { status: 400 });
+      }
 
       if (!caption && !photoUrl) {
         return Response.json({ error: 'Add a caption or photo' }, { status: 400 });
@@ -44,16 +73,17 @@ export default async function (req) {
       // author (created_by_id) on the record.
       const post = await base44.entities.CommunityPost.create({
         caption,
-        photo_url: photoUrl,
         workout_session_id: body.workout_session_id || null,
         workout_stats: body.workout_stats || null,
         is_public: true,
       });
 
-      // Verified display name + zeroed counters, written with the service role
-      // (these fields are not client-writable).
+      // Verified display name, the validated photo URL and zeroed counters are
+      // written with the service role — these fields are not client-writable,
+      // so the entity API can't be used to plant an arbitrary image URL either.
       await base44.asServiceRole.entities.CommunityPost.update(post.id, {
         user_name: sanitizeName(user.full_name) || 'Anonymous',
+        photo_url: photoUrl,
         likes_count: 0,
         liked_by: [],
       });
