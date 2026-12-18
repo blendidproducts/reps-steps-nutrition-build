@@ -547,6 +547,120 @@ export function bodyWidthMetric(lm) {
   return w >= 0.035 ? w : null;
 }
 
+/** Torso rise for sit-ups and crunches (2026-12-14, rebuilt from doc 52).
+ *  Reads 100 lying flat and falls as you sit up: 100 × (1 − rise), where rise =
+ *  shoulders above hips on screen ÷ your own torso length (90th percentile of
+ *  recent shoulder–hip spans). x is scaled by counter.aspect (frame w/h) so a
+ *  portrait phone doesn't shrink a sitting-up torso.
+ *  The old hip-angle thresholds assumed straight legs: with knees bent, lying
+ *  flat already read ~130°, so sit-ups never re-armed and crunches never
+ *  reached their line. 0 reps either way.
+ *  Flat is learned from ~0.6 s lying still; nothing is read before that.
+ *  Standing or kneeling (knees well below the hips) reads nothing and resets. */
+export function makeTorsoRiseMetric(counter) {
+  const spans = [];          // recent torso lengths (aspect-corrected)
+  let flat = null;           // rise while lying flat (camera roll offset)
+  let flatBuf = [];
+  const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const pick = (lm, l, r) => {
+    const vl = lm[l]?.visibility ?? 0, vr = lm[r]?.visibility ?? 0;
+    if (vl >= 0.5 && vr >= 0.5) return mid(lm[l], lm[r]);
+    if (Math.max(vl, vr) < 0.4) return null;
+    return vl >= vr ? lm[l] : lm[r];
+  };
+  return (lm) => {
+    if (!lm || lm.length < 33) return null;
+    const a = counter && counter.aspect > 0 ? counter.aspect : 1;
+    const S = pick(lm, 11, 12), H = pick(lm, 23, 24), K = pick(lm, 25, 26);
+    if (!S || !H) return null;
+    const span = Math.hypot((S.x - H.x) * a, S.y - H.y);
+    if (span < 0.03) return null;
+    spans.push(span);
+    if (spans.length > 45) spans.shift();
+    const L = [...spans].sort((p, q) => p - q)[Math.floor((spans.length - 1) * 0.9)];
+    // Standing / kneeling: knees well below the hips. Not on the floor.
+    if (K && (K.y - H.y) / L > 0.6) { flat = null; flatBuf = []; return null; }
+    const rise = (H.y - S.y) / L;
+    if (flat === null) {
+      if (Math.abs(rise) < 0.3) {
+        flatBuf.push(rise);
+        if (flatBuf.length > 9) flatBuf.shift();
+        const lo = Math.min(...flatBuf), hi = Math.max(...flatBuf);
+        if (flatBuf.length >= 9 && hi - lo < 0.08) flat = median(flatBuf);
+      } else flatBuf = [];
+      return null;
+    }
+    const r = Math.max(-0.2, Math.min(1.2, rise - flat));
+    return 100 * (1 - r);
+  };
+}
+
+/** Body height for burpees (2026-12-14, rebuilt from doc 56).
+ *  Vertical gap shoulders → ankles as a % of your own standing height: ~100
+ *  standing or jumping, ~45 crouched with hands down, ~10–25 in the plank.
+ *  y only, so the phone's aspect doesn't matter; works side-on and head-on.
+ *  The old burpee metric (hips' place along the shoulder–ankle span) read only
+ *  ~40–45 standing and needed ≥ 60 to count, so it could never count a rep.
+ *  Standing height = 90th percentile of the last 2.5 s; it may fall ≤ 15%/s and
+ *  only while you're up, so walking back from the phone settles and a long
+ *  plank rest can't make a crouch count. */
+export function makeBodyHeightMetric() {
+  const hist = [];           // { t, h }
+  let standH = null, lastT = 0;
+  const side = (lm, sh, an, he) => {
+    const vs = lm[sh]?.visibility ?? 0;
+    const ankle = (lm[an]?.visibility ?? 0) >= (lm[he]?.visibility ?? 0) ? lm[an] : lm[he];
+    const va = ankle?.visibility ?? 0;
+    return vs >= 0.4 && va >= 0.4 ? { h: ankle.y - lm[sh].y, v: Math.min(vs, va) } : null;
+  };
+  return (lm) => {
+    if (!lm || lm.length < 33) return null;
+    const L = side(lm, 11, 27, 29), R = side(lm, 12, 28, 30);
+    const best = L && R ? (L.v >= R.v ? L : R) : (L || R);
+    if (!best || best.h <= 0.02) return null;
+    const t = performance.now();
+    const h = best.h;
+    hist.push({ t, h });
+    while (hist.length && t - hist[0].t > 2500) hist.shift();
+    const hs = hist.map(o => o.h).sort((a, b) => a - b);
+    const p90 = hs[Math.floor((hs.length - 1) * 0.9)];
+    const dt = lastT ? Math.min(0.5, (t - lastT) / 1000) : 0;
+    lastT = t;
+    if (standH === null || p90 > standH) standH = p90;
+    // "Up" = clearly off the floor (plank reads ≤ ~25%) and steady near the
+    // recent high. A plank never qualifies, so resting there can't lower it.
+    else if (h >= standH * 0.5 && h >= p90 * 0.9) standH = Math.max(p90, standH * (1 - 0.15 * dt));
+    return Math.max(0, Math.min(130, (h / standH) * 100));
+  };
+}
+
+/** Width signal for a crawl seen from BEHIND (2026-12-14, rebuilt from doc 51).
+ *  Hips are on the line nearest the phone; shoulders are ~2 ft further away, so
+ *  averaging the two read ~15% short. Use hip width when the hips are seen,
+ *  else fall back to body width. */
+export function crawlWidthMetric(lm) {
+  const hipVis = Math.min(lm[23]?.visibility ?? 0, lm[24]?.visibility ?? 0);
+  if (hipVis >= 0.4) {
+    const w = getDist(lm[23], lm[24]);
+    return w >= 0.03 ? w : null;
+  }
+  return bodyWidthMetric(lm);
+}
+
+/** Is the person down in the crawl (not standing / bent over the phone)?
+ *  drop = how far the hips sit BELOW the shoulders on screen, ÷ width.
+ *  Standing reads ~0.8 (portrait) to ~2.4 (landscape); in a crawl seen from
+ *  behind the hips are level with or above the shoulders (≤ 0.4). */
+function crawlPosture(lm) {
+  const sh = Math.min(lm[11]?.visibility ?? 0, lm[12]?.visibility ?? 0);
+  const hp = Math.min(lm[23]?.visibility ?? 0, lm[24]?.visibility ?? 0);
+  if (sh < 0.4 || hp < 0.4) return null;
+  const shY = (lm[11].y + lm[12].y) / 2;
+  const hipY = (lm[23].y + lm[24].y) / 2;
+  const w = Math.max(getDist(lm[23], lm[24]), getDist(lm[11], lm[12]), 1e-6);
+  return (hipY - shY) / w;
+}
+
 /**
  * Distance travelled away from (or toward) a stationary camera.
  *
@@ -587,19 +701,34 @@ export class DistanceTracker {
 
   /** Feed frames while the person holds still on the mark. Returns
    *  { ready, progress } — ready once there are enough stable samples. */
+  //
+  // 2026-12-14 (doc 51, rebuilt): it used to take the first 20 frames with any
+  // shoulders in view. In practice that was JT bent over the phone right after
+  // tapping start, so it set the reference at ~1.5 ft instead of 6 and read
+  // 17 ft before he moved. Now a frame only counts when the person is seen, not
+  // too close, down in the crawl and holding still. `reason` drives the card:
+  //   not_visible | too_close | standing | hold | ready
   calibrate(landmarks) {
-    const w = landmarks && landmarks.length >= 33 ? bodyWidthMetric(landmarks) : null;
-    if (w === null) return { ready: false, progress: this.samples.length / 20, tracking: false };
+    const ok = landmarks && landmarks.length >= 33;
+    const w = ok ? crawlWidthMetric(landmarks) : null;
+    const prog = () => this.samples.length / 20;
+    if (w === null) { this.samples = []; return { ready: false, progress: 0, tracking: false, reason: 'not_visible' }; }
+    if (w > DistanceTracker.CLOSE_W) { this.samples = []; return { ready: false, progress: 0, tracking: true, reason: 'too_close' }; }
+    const drop = crawlPosture(landmarks);
+    if (drop !== null && drop > 0.4) { this.samples = []; return { ready: false, progress: 0, tracking: true, reason: 'standing' }; }
     this.samples.push(w);
     if (this.samples.length > 20) this.samples.shift();
+    // Still = the last 20 widths within 12% of each other. Moving restarts.
+    const lo = Math.min(...this.samples), hi = Math.max(...this.samples);
+    if (hi / lo > 1.12) { this.samples = [w]; return { ready: false, progress: prog(), tracking: true, reason: 'hold' }; }
     if (this.samples.length < 20) {
-      return { ready: false, progress: this.samples.length / 20, tracking: true };
+      return { ready: false, progress: prog(), tracking: true, reason: 'hold' };
     }
     // Median, not mean: one bad frame shouldn't set the reference for the whole
     // effort, and everything downstream is divided by this number.
     const sorted = [...this.samples].sort((a, b) => a - b);
     this.refWidth = sorted[Math.floor(sorted.length / 2)];
-    return { ready: true, progress: 1, tracking: true };
+    return { ready: true, progress: 1, tracking: true, reason: 'ready' };
   }
 
   isCalibrated() { return this.refWidth !== null; }
@@ -614,7 +743,7 @@ export class DistanceTracker {
     if (!this.refWidth) {
       return { feet: null, distanceFt: this.distanceFt, tracking: false, confidence: 'poor' };
     }
-    const w = landmarks && landmarks.length >= 33 ? bodyWidthMetric(landmarks) : null;
+    const w = landmarks && landmarks.length >= 33 ? crawlWidthMetric(landmarks) : null;
     if (w === null) {
       if (!this.lostSince) this.lostSince = performance.now();
       return { feet: this.lastFeet, distanceFt: this.distanceFt, tracking: false, confidence: 'poor' };
@@ -626,12 +755,16 @@ export class DistanceTracker {
     // between frames, which looks broken even when the trend is fine.
     this.lastFeet = this.lastFeet === null ? feet : this.lastFeet * 0.7 + feet * 0.3;
 
-    const travelled = Math.abs(this.lastFeet - this.refFeet);
+    // Away from the phone only. abs() used to count crawling TOWARD it too, and
+    // made a bad reference jump, then stall while crossing the mark.
+    const travelled = Math.max(0, this.lastFeet - this.refFeet);
     if (travelled > this.distanceFt) this.distanceFt = travelled;
 
     const confidence = this.lastFeet <= 15 ? 'good' : this.lastFeet <= 30 ? 'fair' : 'poor';
     return { feet: this.lastFeet, distanceFt: this.distanceFt, tracking: true, confidence };
   }
+
+  static CLOSE_W = 0.30;   // wider than this = too close to the phone to be on the line
 
   reset() {
     this.refWidth = null;
@@ -828,21 +961,29 @@ export const EXERCISE_LIBRARY = [
     name: 'Decline Push-Up',
     keywords: ['decline push', 'feet elevated push'],
     mode: 'reps',
-    // Finding 3 (2026-08-20): removed from AI tracking — screenshots show a
-    // collapsed/stacked skeleton (elbow readings of 38-48° are anatomically
-    // impossible). MediaPipe is trained on upright bodies; an inverted decline
-    // position is out of distribution. This is a bad skeleton, not a mistuned
-    // threshold — no code fix recovers it. Still selectable/performable via
-    // RepTracker's manual tap-to-count mode (trackable: false routes there).
-    trackable: false,
+    // 2026-12-14 (doc 50, rebuilt): back in tracking as Beta. It was turned off
+    // in Aug for impossible ELBOW readings; push-ups have counted on shoulder
+    // height above the hands since Oct, which needs shoulders, hips and wrists
+    // only. In a decline the hips read above the shoulders, so the posture
+    // gate sees a plank, never "upright". Same settings as Push-Up.
+    trackable: 'experimental',
     category: 'Push',
     color: '#ef4444',
-    getAngle: (lm) => elbowAngle(lm),
-    upThreshold: 160,
-    downThreshold: 90,
+    makeMetric: makeShoulderHeightMetric,
+    topWindowMs: 3000,
+    transitFramesRequired: 0,
+    depthFramesRequired: 1,
+    getAngle: (lm) => shoulderHeightMetric(lm),
+    relativeDepth: { arm: 0.78, rep: 0.65, partial: 0.73 },
+    upThreshold: 80,
+    downThreshold: 3,
+    partialThreshold: 70,
+    minRepIntervalMs: 450,
     direction: 'down_then_up',
-    primaryJoint: 'Elbow',
-    formCues: ['Feet on elevated surface', 'Upper chest focus', 'Straight body line'],
+    primaryJoint: 'Depth',
+    unit: '',
+    depthMeter: { top: 110, target: 55 },
+    formCues: ['Phone low, in front of your hands', 'Hands, shoulders and hips in frame', 'Feet up · lower your chest · full lockout'],
   },
   {
     id: 'incline_pushup',
@@ -1368,43 +1509,44 @@ export const EXERCISE_LIBRARY = [
     name: 'Sit-Up',
     keywords: ['sit up', 'sit-up', 'situp'],
     mode: 'reps',
-    trackable: true,
+    trackable: 'experimental',
     category: 'Core',
     color: '#eab308',
-    getAngle: (lm) => {
-      const L = getAngle(lm[11], lm[23], lm[25]);
-      const R = getAngle(lm[12], lm[24], lm[26]);
-      return (L + R) / 2;
-    },
-    // up_then_down: must reach SEATED position (small angle) THEN return to FLAT (large angle)
-    // This prevents counting every small movement — requires a full sit-up cycle
-    upThreshold: 70,      // fully seated/contracted (hip angle small)
-    downThreshold: 140,   // lying flat again (hip angle large) — rep counted here
-    direction: 'up_then_down',
-    minRepIntervalMs: 1200,
-    primaryJoint: 'Hip',
-    formCues: ['Side view · feet flat', 'Touch elbows to knees at the top', 'Rep counts on the way BACK DOWN'],
+    makeMetric: makeTorsoRiseMetric,
+    getAngle: (lm) => null,       // replaced by the metric
+    fixedTop: 100,
+    // Counts at rise ≥ 0.75 (~70°+), re-arms at ≤ 0.15; 0.40–0.75 is a partial.
+    relativeDepth: { arm: 0.85, rep: 0.25, partial: 0.60 },
+    upThreshold: 85,
+    downThreshold: 25,
+    partialThreshold: 60,
+    direction: 'down_then_up',
+    minRepIntervalMs: 900,
+    primaryJoint: 'Torso',
+    unit: '',
+    formCues: ['Phone on the floor at your side, a few feet away', 'Whole body in frame · lie still a second first', 'Sit all the way up, then back down'],
   },
   {
     id: 'crunch',
     name: 'Crunch',
     keywords: ['crunch'],
     mode: 'reps',
-    trackable: true,
+    trackable: 'experimental',
     category: 'Core',
     color: '#ca8a04',
-    getAngle: (lm) => {
-      const L = getAngle(lm[11], lm[23], lm[25]);
-      const R = getAngle(lm[12], lm[24], lm[26]);
-      return (L + R) / 2;
-    },
-    // up_then_down: crunch UP (small angle) then back DOWN (large angle) = 1 rep
-    upThreshold: 80,      // crunched position (contracted)
-    downThreshold: 115,   // lowered back toward flat
-    direction: 'up_then_down',
-    minRepIntervalMs: 700,
-    primaryJoint: 'Hip',
-    formCues: ['Short range of motion', 'Contract abs hard', 'Chin slightly off chest'],
+    makeMetric: makeTorsoRiseMetric,
+    getAngle: (lm) => null,
+    fixedTop: 100,
+    // Counts at rise ≥ 0.25 (~15°), re-arms near flat.
+    relativeDepth: { arm: 0.92, rep: 0.75, partial: 0.88 },
+    upThreshold: 92,
+    downThreshold: 75,
+    partialThreshold: 88,
+    direction: 'down_then_up',
+    minRepIntervalMs: 600,
+    primaryJoint: 'Torso',
+    unit: '',
+    formCues: ['Phone on the floor at your side, a few feet away', 'Lie still a second first', 'Shoulder blades off the floor'],
   },
   {
     id: 'leg_raise',
@@ -1608,6 +1750,32 @@ export const EXERCISE_LIBRARY = [
     primaryJoint: 'Hip',
     formCues: ['Lower back flat on floor', 'Opposite arm + leg extend', 'Slow and controlled'],
   },
+  // Superman / back extension (2026-12-14). JT: "Superman was coming up as
+  // push-ups." It had no entry, so matchExercise() fell back to Push-Up and the
+  // camera counted push-ups. No verified tracker for it: tap to count.
+  {
+    id: 'superman',
+    name: 'Superman',
+    keywords: ['superman', 'supermans', 'back extension', 'prone extension'],
+    mode: 'reps',
+    trackable: false,
+    category: 'Core',
+    color: '#eab308',
+    primaryJoint: 'Hip',
+    formCues: ['Lie face down', 'Lift arms and legs together', 'Hold briefly, squeeze glutes'],
+  },
+  // Contains "push-up", so it used to match the Push-Up tracker. Not a push-up.
+  {
+    id: 'plank_to_pushup',
+    name: 'Plank to Push-Up',
+    keywords: ['plank to push', 'plank up-down', 'plank up down', 'up-down plank'],
+    mode: 'reps',
+    trackable: false,
+    category: 'Core',
+    color: '#eab308',
+    primaryJoint: 'Shoulder',
+    formCues: ['One arm at a time', 'Hips level', 'No torso rotation'],
+  },
   {
     id: 'hollow_body_hold',
     name: 'Hollow Body Hold',
@@ -1670,42 +1838,21 @@ export const EXERCISE_LIBRARY = [
     trackable: 'experimental',
     category: 'Full Body',
     color: '#06b6d4',
-    // ── Burpee tracking design ────────────────────────────────────────────────
-    // Burpees have 5 phases: stand → squat → plank → push-up → jump back up.
-    // The rep is COMPLETE when the person returns to upright after the plank.
-    //
-    // Metric: normalized hip position as a fraction of body height.
-    //   • bodyH = ankleY − shoulderY  (vertical span of the visible body)
-    //   • metric = (hipY − shoulderY) / bodyH × 100
-    //   • Standing upright: hips are ~50–70% down the body span → metric ≈ 50–70
-    //   • In plank/horizontal: hips barely separate from shoulders → metric ≈ 0–20
-    //   • Crouching: intermediate → metric ≈ 30–50
-    //
-    // We normalize by body height so the tracking is independent of how far the
-    // phone is placed from the subject (camera distance doesn't affect the ratio).
-    //
-    // Count strategy (up_then_down):
-    //   stage='up'  when metric ≤ 20   → person reached plank / horizontal position
-    //   rep counted when metric ≥ 60   → person is fully upright again after plank
-    // This counts 1 rep ONLY after a full down-and-back-up cycle.
-    // ────────────────────────────────────────────────────────────────────────
-    getAngle: (lm) => {
-      const shdY = getMid(lm[11], lm[12])?.y ?? 0.35;
-      const hipY = getMid(lm[23], lm[24])?.y ?? 0.60;
-      const ankY = getMid(lm[27], lm[28])?.y ?? 0.90;
-      const bodyH = Math.max(ankY - shdY, 0.15); // clamp to avoid divide-by-zero
-      return Math.max((hipY - shdY) / bodyH, 0) * 100;
-    },
-    upThreshold: 20,    // plank/floor: hips near shoulder level
-    downThreshold: 60,  // fully upright: hips 60%+ down from shoulders toward feet
-    direction: 'up_then_down', // go to PLANK (low) → stand/jump (high) → rep counted at top
-    minRepIntervalMs: 1800,    // burpees take at least 1.8 s — prevents partial-movement counting
-    primaryJoint: 'Body Uprightness',
+    // 2026-12-14 (doc 56, rebuilt): body height as % of standing, see
+    // makeBodyHeightMetric. Arm at the floor (≤ 35), count back up (≥ 80).
+    // The jump can't double count: you must reach the floor again to re-arm.
+    makeMetric: makeBodyHeightMetric,
+    getAngle: (lm) => null,
+    upThreshold: 35,
+    downThreshold: 80,
+    direction: 'up_then_down',
+    minRepIntervalMs: 1000,
+    primaryJoint: 'Body Height',
+    unit: '%',
     formCues: [
-      'SIDE VIEW gives the best tracking — place phone at hip height to your side',
-      'Full rep = squat → plank → push-up → jump up',
-      'Rep is counted when you return to fully upright after the plank',
-      'Land softly with bent knees after the jump',
+      'Side view · phone on the floor or a chair 6–8 ft away',
+      'Head to feet in frame the whole time',
+      'Full rep = down to the floor → back up tall',
     ],
   },
   {
@@ -1828,7 +1975,8 @@ export const EXERCISE_LIBRARY = [
     direction: 'down_then_up',
     primaryJoint: 'Distance',
     formCues: [
-      'Phone on the ground at the START line, facing down the lane',
+      'Phone upright on the floor, 6 ft BEHIND your start line, facing down the lane',
+      'Get into the crawl on the line and hold still until "Go"',
       'Crawl straight away from the phone — across the frame does not measure',
       'Knees hover an inch off the floor, back flat',
       'Opposite hand and foot move together',
@@ -2039,6 +2187,12 @@ export function matchExercise(exerciseName) {
       }
     }
   }
+  // Stretches, poses and holds are never camera-counted, even when the name
+  // contains a tracked move ("Hip Flexor Lunge Stretch" used to run the Lunge
+  // tracker, "Overhead Tricep Stretch" the tricep tracker).
+  if (/stretch|\bpose\b|\bhang\b|handstand hold|twist(?!.*russian)/.test(lower) && !/russian twist/.test(lower)) {
+    return manualFallback(exerciseName);
+  }
   if (best) return best;
 
   // Partial id match
@@ -2046,7 +2200,38 @@ export function matchExercise(exerciseName) {
     if (lower.includes(ex.id.replace(/_/g, ' '))) return ex;
   }
 
-  return EXERCISE_LIBRARY[0]; // default: push-up
+  // 2026-12-14: an unknown name used to return Push-Up here, so Superman, Fire
+  // Hydrant, Jump Rope, every stretch, etc. showed AI REP TRACKING and counted
+  // push-ups. Unknown moves now get tap-to-count (manual) instead.
+  return manualFallback(exerciseName);
+}
+
+const _manualFallbacks = new Map();
+/** Tap-to-count config for a move the camera has no tracker for. Cached per name. */
+function manualFallback(exerciseName) {
+  const key = String(exerciseName).trim();
+  if (!_manualFallbacks.has(key)) {
+    _manualFallbacks.set(key, {
+      id: 'manual',
+      name: key,
+      keywords: [],
+      mode: 'reps',
+      trackable: false,
+      category: 'Other',
+      color: '#00e5ff',
+      primaryJoint: '',
+      formCues: [],
+      isFallback: true,
+    });
+  }
+  return _manualFallbacks.get(key);
+}
+
+/** True when the camera has a real tracker for this name (not a manual fallback). */
+export function isCameraTrackable(exerciseName) {
+  if (!exerciseName) return false;
+  const cfg = matchExercise(exerciseName);
+  return !!cfg && cfg.trackable !== false;
 }
 
 /** Get all exercises grouped by category */
@@ -2099,7 +2284,7 @@ export class RepCounter {
     this.descentFrames = 0;     // frames seen between the very top and the depth line, this descent
     // Stateful metrics (hip drop learns where you stand) get one instance per
     // counter, so two exercises never share a standing reference.
-    this.metric = typeof exerciseConfig.makeMetric === "function" ? exerciseConfig.makeMetric() : null;
+    this.metric = typeof exerciseConfig.makeMetric === "function" ? exerciseConfig.makeMetric(this) : null;
     this._baseGetAngle = exerciseConfig.getAngle;
     // ── Depth requirement (2026-10-14) ──────────────────────────────────────
     // JT: "these movements need ... a deviation for the amount of going down
@@ -2504,6 +2689,6 @@ export class RepCounter {
     this.partialFracs = [];
     // Re-learn where you stand - the phone or the person may have moved.
     // assist / customRep are the person's settings and survive a reset.
-    this.metric = typeof this.config.makeMetric === "function" ? this.config.makeMetric() : null;
+    this.metric = typeof this.config.makeMetric === "function" ? this.config.makeMetric(this) : null;
   }
 }

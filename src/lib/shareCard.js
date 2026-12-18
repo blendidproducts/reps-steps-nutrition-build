@@ -324,13 +324,16 @@ export function formatDuration(secs) {
  */
 export function buildShareData({
   date, durationSecs, totalReps, steps, kcal, exercises = [], exerciseCount, setCount,
+  // 2026-12-14: AI/program workouts mix camera counts and typed counts, so
+  // they say so instead of claiming every rep was camera-counted.
+  tagline = "every rep counted by camera",
 }) {
   const d = date instanceof Date ? date : date ? new Date(date) : new Date();
   const exCount = exerciseCount != null ? exerciseCount : exercises.length;
   const bits = [];
   if (exCount) bits.push(`${exCount} exercise${exCount !== 1 ? "s" : ""}`);
   if (setCount) bits.push(`${setCount} set${setCount !== 1 ? "s" : ""}`);
-  bits.push("every rep counted by camera");
+  if (tagline) bits.push(tagline);
 
   return {
     date: d,
@@ -350,6 +353,7 @@ export function buildShareData({
       sets: Array.isArray(e.sets) ? e.sets : [],
     })),
     subline: bits.join(" · "),
+    tagline: tagline || "",
   };
 }
 
@@ -357,7 +361,8 @@ export function buildShareData({
 
 /** Short line for the share sheet body / a quick paste. */
 export function buildShortText(d) {
-  return `${d.totalReps} reps in ${d.durationLabel} with RepsAndSteps. Every rep counted by camera. #RepsAndSteps`;
+  const counted = d.tagline === "every rep counted by camera" ? " Every rep counted by camera." : "";
+  return `${d.totalReps} reps in ${d.durationLabel} with RepsAndSteps.${counted} #RepsAndSteps`;
 }
 
 /** Full detail - the "Copy details" button. Monospaced columns line up in most chat apps. */

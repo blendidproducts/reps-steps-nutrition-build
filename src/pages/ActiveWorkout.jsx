@@ -88,6 +88,10 @@ export default function ActiveWorkout() {
   const [showSwapModal, setShowSwapModal] = useState(false);
   const [allExercises, setAllExercises] = useState([]);
   const [swapSearchQuery, setSwapSearchQuery] = useState("");
+  // Which exercise the swap sheet replaces: the current one, or the next one
+  // from the superset transition screen (2026-12-16).
+  const [swapIndex, setSwapIndex] = useState(null);
+  const openSwap = (idx) => { setSwapIndex(idx); setSwapSearchQuery(""); setShowSwapModal(true); };
   const [heartRate, setHeartRate] = useState("");
   const [showHRInput, setShowHRInput] = useState(false);
   const [activeCardio, setActiveCardio] = useState(null);
@@ -198,11 +202,20 @@ export default function ActiveWorkout() {
     try { document.getElementById(`wp-row-${currentExerciseIndex}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {}
   }, [currentExerciseIndex]);
 
+  // 2026-12-16: swap keeps the set you're on (set 2 of 3 of pull-ups becomes
+  // set 2 of 3 of the floor move) instead of restarting at set 1, and can
+  // target the next exercise from the superset transition screen.
   const swapExercise = (newExercise) => {
+    const idx = swapIndex ?? currentExerciseIndex;
     const updatedExercises = [...workout.exercises];
-    const details = allExercises.find(ex => ex.id === newExercise.id);
-    updatedExercises[currentExerciseIndex] = { ...updatedExercises[currentExerciseIndex], exercise_id: newExercise.id, exercise_name: newExercise.name, image_url: details?.image_url, instructions: details?.instructions, metric: details?.metric || 'reps', completed_reps: 0, completed_time: 0 };
-    setWorkout({...workout, exercises: updatedExercises}); setCurrentSet(1); setCurrentReps(0); setRepInput(""); setExerciseTimer(0); setShowSwapModal(false); setSwapSearchQuery("");
+    const details = allExercises.find(ex => ex.id === newExercise.id) || newExercise;
+    const old = updatedExercises[idx];
+    if (!old) { setShowSwapModal(false); return; }
+    updatedExercises[idx] = { ...old, exercise_id: newExercise.id, exercise_name: newExercise.name, category: details?.category || old.category, image_url: details?.image_url, instructions: details?.instructions, metric: details?.metric || 'reps', completed_reps: 0, completed_time: 0, current_set_reps: 0, swapped_from: old.swapped_from || old.exercise_name };
+    setWorkout({...workout, exercises: updatedExercises});
+    if (idx === currentExerciseIndex) { setCurrentReps(0); setRepInput(""); setExerciseTimer(0); setShowRepTracker(false); }
+    setShowSwapModal(false); setSwapSearchQuery(""); setSwapIndex(null);
+    speak(`Swapped to ${newExercise.name}`);
   };
 
   const openSupersetModal = () => {
@@ -484,7 +497,7 @@ export default function ActiveWorkout() {
     setGpsWatchId(watchId);
   };
 
-  const pauseWorkout = () => setIsPaused(!isPaused);
+  const pauseWorkout = () => setIsPaused(p => !p);
 
   // ── Auto Track ─────────────────────────────────────────────────────────────
   // On: every set of a camera-trackable exercise opens the tracker by itself
@@ -730,10 +743,10 @@ export default function ActiveWorkout() {
         )}
 
         {/* Modals */}
-        <SupersetTransitionModal show={isSupersetTransition} activeCardio={activeCardio} workout={workout} currentExerciseIndex={currentExerciseIndex} cardioTimer={cardioTimer} formatTime={formatTime} startCardio={startCardio} stopCardio={stopCardio} skipSupersetTransition={skipSupersetTransition} stopCardioAndContinueSuperset={stopCardioAndContinueSuperset} />
+        <SupersetTransitionModal onSwapNext={() => openSwap(currentExerciseIndex + 1)} show={isSupersetTransition} activeCardio={activeCardio} workout={workout} currentExerciseIndex={currentExerciseIndex} cardioTimer={cardioTimer} formatTime={formatTime} startCardio={startCardio} stopCardio={stopCardio} skipSupersetTransition={skipSupersetTransition} stopCardioAndContinueSuperset={stopCardioAndContinueSuperset} />
         <AchievementPopup popup={achievementPopup} />
         <ActiveRecoveryScreen show={showActiveRecovery} activeCardio={activeCardio} restTimer={restTimer} cardioTimer={cardioTimer} formatTime={formatTime} addRestTime={addRestTime} startCardio={startCardio} stopCardio={stopCardio} onClose={() => setShowActiveRecovery(false)} />
-        <RestScreen isResting={isResting} activeCardio={activeCardio} workout={workout} currentExerciseIndex={currentExerciseIndex} currentExercise={currentExercise} restTimer={restTimer} restCardioTotal={restCardioTotal} extendedRestTime={extendedRestTime} cardioTimer={cardioTimer} formatTime={formatTime} addRestTime={addRestTime} startCardio={startCardio} stopCardio={stopCardio} skipRest={skipRest} openSupersetModal={openSupersetModal} />
+        <RestScreen onSwapNext={() => openSwap(currentExerciseIndex)} isResting={isResting} activeCardio={activeCardio} workout={workout} currentExerciseIndex={currentExerciseIndex} currentExercise={currentExercise} restTimer={restTimer} restCardioTotal={restCardioTotal} extendedRestTime={extendedRestTime} cardioTimer={cardioTimer} formatTime={formatTime} addRestTime={addRestTime} startCardio={startCardio} stopCardio={stopCardio} skipRest={skipRest} openSupersetModal={openSupersetModal} />
 
         {/* Current Exercise */}
         <motion.div key={`${currentExerciseIndex}-${currentSet}`} initial={{ opacity: 0, x: 50 }} animate={{ opacity: 1, x: 0 }} className="mb-2 px-2">
@@ -743,7 +756,7 @@ export default function ActiveWorkout() {
                 <Badge variant="outline" className="border-brand-blue/50 text-brand-blue text-xs">Set {currentSet} of {currentExercise.sets || 1}</Badge>
                 <div className="flex gap-1">
                   <button aria-label="Configure supersets" onClick={openSupersetModal} className="no-press-feedback w-7 h-7 bg-purple-600/50 hover:bg-purple-600 active:bg-purple-700 active:scale-90 rounded-full flex items-center justify-center transition-all"><LinkIcon className="w-3 h-3" /></button>
-                  <button aria-label="Swap exercise" onClick={() => setShowSwapModal(true)} className="no-press-feedback w-7 h-7 bg-blue-600/50 hover:bg-blue-600 active:bg-blue-700 active:scale-90 rounded-full flex items-center justify-center transition-all"><RefreshCw className="w-3 h-3" /></button>
+                  <button aria-label="Swap exercise" onClick={() => openSwap(currentExerciseIndex)} className="no-press-feedback h-8 px-3 bg-[#00e5ff] text-black font-black text-[11px] active:scale-90 rounded-full flex items-center justify-center gap-1 transition-all"><RefreshCw className="w-3.5 h-3.5" />SWAP</button>
                 </div>
               </div>
               <h2 className="text-lg sm:text-xl font-bold mb-2 leading-tight">{currentExercise.exercise_name}</h2>
@@ -882,7 +895,7 @@ export default function ActiveWorkout() {
       <VideoModal show={showHowTo} exerciseName={currentExercise.exercise_name} videoId={getYouTubeVideoId(currentExercise.exercise_name)} videoUrl={currentExercise.video_url} youtubeUrl={currentExercise.youtube_url} instructions={currentExercise.instructions} onClose={() => setShowHowTo(false)} />
       <ThreeDViewModal show={show3DView} exerciseName={currentExercise.exercise_name} modelUrl={currentExercise.model_url} instructions={currentExercise.instructions} onClose={() => setShow3DView(false)} />
       <SupersetConfigModal show={showSupersetModal} selections={supersetSelections} onToggle={toggleSupersetSelection} onApply={applySupersets} onClose={() => setShowSupersetModal(false)} />
-      <SwapExerciseModal show={showSwapModal} exercises={allExercises} currentCategory={currentExercise.category} searchQuery={swapSearchQuery} onSearch={setSwapSearchQuery} onSwap={swapExercise} onClose={() => setShowSwapModal(false)} />
+      <SwapExerciseModal show={showSwapModal} exercises={allExercises} current={workout.exercises[swapIndex ?? currentExerciseIndex] || currentExercise} takenIds={workout.exercises.map(e => e.exercise_id).filter(Boolean)} searchQuery={swapSearchQuery} onSearch={setSwapSearchQuery} onSwap={swapExercise} onClose={() => { setShowSwapModal(false); setSwapIndex(null); }} />
       <VoiceCoachModal show={showVoiceHelp} isVoiceActive={isVoiceActive} onActivate={() => { setShowVoiceHelp(false); if (!isVoiceActive) toggleVoiceControl(); }} onClose={() => setShowVoiceHelp(false)} />
 
       {/* AI body-tracking overlay — launched from the reps counter in program/regular mode */}
@@ -895,8 +908,14 @@ export default function ActiveWorkout() {
           setLabel={`Set ${currentSet} of ${currentExercise.sets || 1}`}
           defaultFacingMode="user"
           keepCameraAlive={autoTrack}
+          // The tracker covers PAUSE / NEXT / STOP, so it gets the same pause
+          // (doc 56, rebuilt 2026-12-14).
+          paused={isPaused}
+          onPause={pauseWorkout}
           onComplete={handleAiTrackerComplete}
           onClose={() => { autoDismissedRef.current = setKey; setShowRepTracker(false); }}
+          // 2026-12-16: RESET restarts the set, so the exercise clock goes too.
+          onReset={() => setExerciseTimer(0)}
         />
       )}
     </div>

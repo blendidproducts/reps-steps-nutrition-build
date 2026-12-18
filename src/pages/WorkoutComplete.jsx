@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
@@ -6,7 +6,10 @@ import { createPageUrl } from "@/utils";
 import { base44 } from "@/api/base44Client";
 import { ProgramEnrollment } from "@/entities/ProgramEnrollment";
 import { Achievement } from "@/entities/Achievement";
-import { Trophy, Target, Clock, TrendingUp, Share2, Home, RotateCcw, Trash2, Footprints } from "lucide-react";
+import { Trophy, Target, Clock, TrendingUp, Share2, Home, RotateCcw, Trash2, Footprints, Download, Copy } from "lucide-react";
+// 2026-12-14: share the finished workout as an image (same card as AiRTP and
+// History). JT: "it was text message when I want an image of the workout completion".
+import { buildShareData, renderShareCard, buildShortText, copyDetails, SHARE_VARIANTS, getShareVariant, setShareVariant } from "@/lib/shareCard";
 // 2026-10-29: name it, save it to My Workouts, optionally put it on a program day.
 import SaveWorkoutPanel from "@/components/workout/SaveWorkoutPanel";
 import { motion } from "framer-motion";
@@ -22,6 +25,11 @@ export default function WorkoutComplete() {
   const [programInfo, setProgramInfo] = useState(null);
   const [lastWorkout, setLastWorkout] = useState(null);
   const [currentAchievementPopup, setCurrentAchievementPopup] = useState(null);
+  const [session, setSession] = useState(null);
+  const [variant, setVariant] = useState(() => getShareVariant());
+  const [cardUrl, setCardUrl] = useState(null);   // preview <img> src
+  const cardFileRef = useRef(null);               // pre-rendered PNG File
+  const [sharing, setSharing] = useState(false);
 
   useEffect(() => {
     // CRITICAL: Clear active workout state immediately on mount
@@ -40,6 +48,7 @@ export default function WorkoutComplete() {
       const sessions = await base44.entities.WorkoutSession.list('-created_date', 1);
       if (sessions.length > 0) {
         const session = sessions[0];
+        setSession(session);
         setWorkoutStats({
           totalReps: session.total_reps || 0,
           totalSteps: session.cardio_analytics?.total_steps || 0,
@@ -48,9 +57,12 @@ export default function WorkoutComplete() {
         });
 
         // STREAK UPDATE: Import and use centralized streak manager
-        const { updateStreak } = await import('@/components/services/streakManager');
-        const user = await base44.auth.me();
-        await updateStreak(user);
+        // In its own try: a streak error used to skip everything below it.
+        try {
+          const { updateStreak } = await import('@/components/services/streakManager');
+          const user = await base44.auth.me();
+          await updateStreak(user);
+        } catch (e) { console.warn('[WorkoutComplete] streak update failed', e); }
 
         // CRITICAL FIX: Check if this was part of a program and advance to next day
         const workouts = await base44.entities.Workout.filter({ id: session.workout_id });
@@ -230,14 +242,95 @@ export default function WorkoutComplete() {
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const shareResults = () => {
-    const text = "Just crushed another workout with RepsAndSteps! 💪 #FitnessGoals #RepsAndSteps";
-    if (navigator.share) {
-      navigator.share({ text });
-    } else {
-      navigator.clipboard.writeText(text);
-      alert('Results copied to clipboard!');
+  // ── Share card ──────────────────────────────────────────────────────────
+  const shareData = () => {
+    const rows = (session?.exercises_completed || []).filter(r => (r.reps_completed || 0) > 0 || (r.time_spent || 0) > 0);
+    return buildShareData({
+      date: session?.end_time || new Date(),
+      durationSecs: session?.duration || workoutStats?.duration || 0,
+      totalReps: workoutStats?.totalReps || 0,
+      steps: workoutStats?.totalSteps || 0,
+      kcal: workoutStats?.caloriesBurned || 0,
+      exercises: rows.map(r => (r.reps_completed || 0) > 0
+        ? { name: r.exercise_name, total: r.reps_completed, sets: (r.sets || []).map(x => (typeof x === 'number' ? x : x?.reps)).filter(n => n > 0) }
+        : { name: `${r.exercise_name} (sec)`, total: r.time_spent, sets: [] }),
+      setCount: rows.reduce((a, r) => a + ((r.sets || []).length), 0) || undefined,
+      tagline: lastWorkout?.name ? lastWorkout.name : "Workout complete",
+    });
+  };
+
+  // Pre-render the PNG as soon as the numbers are in. iOS only opens the share
+  // sheet if share() runs close to the tap, so the image can't be drawn then.
+  useEffect(() => {
+    if (!workoutStats) return;
+    let url = null, cancelled = false;
+    const d = shareData();
+    renderShareCard(d, variant).then(blob => {
+      if (cancelled) return;
+      const x = d.date;
+      const name = `repsandsteps-${x.getFullYear()}${String(x.getMonth() + 1).padStart(2, '0')}${String(x.getDate()).padStart(2, '0')}.png`;
+      cardFileRef.current = new File([blob], name, { type: 'image/png' });
+      url = URL.createObjectURL(blob);
+      setCardUrl(url);
+    }).catch(err => console.error('[WorkoutComplete] card render failed', err));
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workoutStats, session, lastWorkout, variant]);
+
+  const pickVariant = (v) => { setVariant(v); setShareVariant(v); };
+
+  const downloadCard = () => {
+    const f = cardFileRef.current;
+    if (!f) return false;
+    const url = URL.createObjectURL(f);
+    const a = document.createElement('a');
+    a.href = url; a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return true;
+  };
+
+  // Image only in the share sheet (Instagram on iPhone drops files sent with
+  // text); the caption goes to the clipboard to paste.
+  const shareImage = async () => {
+    const f = cardFileRef.current;
+    if (!f) { toast.message('Building your image… try again in a second'); return; }
+    setSharing(true);
+    try {
+      const caption = buildShortText(shareData());
+      try { await navigator.clipboard?.writeText(caption); } catch (_) {}
+      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+        try {
+          await navigator.share({ files: [f] });
+          toast.success('Shared! Caption is copied — paste it in');
+          return;
+        } catch (err) {
+          if (err?.name === 'AbortError') return;
+          console.warn('[WorkoutComplete] share failed, saving instead', err);
+        }
+      }
+      if (downloadCard()) toast.success('Image saved — share it from your photos');
+    } finally {
+      setSharing(false);
     }
+  };
+
+  // Save image: on iPhone the sheet's "Save Image" puts it in Photos; elsewhere download.
+  const saveImage = async () => {
+    const f = cardFileRef.current;
+    if (!f) { toast.message('Building your image… try again in a second'); return; }
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS && navigator.canShare && navigator.canShare({ files: [f] })) {
+      try { await navigator.share({ files: [f] }); return; }
+      catch (err) { if (err?.name === 'AbortError') return; }
+    }
+    if (downloadCard()) toast.success('Image saved');
+  };
+
+  const copyText = async () => {
+    const r = await copyDetails(shareData());
+    if (r === 'copied') toast.success('Workout details copied');
+    else toast.error("Couldn't copy — your browser blocked the clipboard");
   };
 
   const deleteWorkout = async () => {
@@ -509,13 +602,38 @@ export default function WorkoutComplete() {
               transition={{ delay: 1.0, duration: 0.6 }}
               className="space-y-4"
             >
-              <Button
-                onClick={shareResults}
-                className="w-full gradient-bg hover:opacity-90 text-lg py-3 rounded-full font-bold shadow-lg"
-              >
-                <Share2 className="w-5 h-5 mr-2" />
-                Share Your Victory
-              </Button>
+              {/* Share Your Victory — as an image */}
+              <div className="rounded-2xl border border-[#00e5ff]/30 bg-[#0a1428] p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-white font-bold text-sm flex items-center gap-2"><Share2 className="w-4 h-4 text-[#00e5ff]" /> Share Your Victory</p>
+                  <div role="radiogroup" aria-label="Image shape" className="flex gap-1">
+                    {SHARE_VARIANTS.map(v => (
+                      <button key={v.id} role="radio" aria-checked={variant === v.id} onClick={() => pickVariant(v.id)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${variant === v.id ? 'border-[#00e5ff] text-[#00e5ff] bg-[#00e5ff]/10' : 'border-gray-600 text-gray-400'}`}>
+                        {v.label} <span className="opacity-60">{v.hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex justify-center">
+                  {cardUrl
+                    ? <img src={cardUrl} alt="Your workout card" className="w-full max-w-[280px] rounded-xl border border-gray-700" />
+                    : <div className="w-full max-w-[280px] aspect-[4/5] rounded-xl border border-gray-700 flex items-center justify-center text-gray-500 text-xs">Building your image…</div>}
+                </div>
+                <Button onClick={shareImage} disabled={sharing || !cardUrl}
+                  className="w-full gradient-bg hover:opacity-90 text-lg py-3 rounded-full font-bold shadow-lg">
+                  <Share2 className="w-5 h-5 mr-2" />
+                  {sharing ? 'Opening…' : 'Share image'}
+                </Button>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button variant="outline" onClick={saveImage} disabled={!cardUrl} className="font-bold">
+                    <Download className="w-4 h-4 mr-2" /> Save image
+                  </Button>
+                  <Button variant="outline" onClick={copyText} className="font-bold">
+                    <Copy className="w-4 h-4 mr-2" /> Copy details
+                  </Button>
+                </div>
+              </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <Button

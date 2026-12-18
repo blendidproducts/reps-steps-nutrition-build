@@ -13,8 +13,9 @@ import { motion, AnimatePresence } from "framer-motion";
 import MoreCardio from "@/components/workout/MoreCardio";
 import { cardioVerb } from "@/lib/cardioTypes";
 import Exercise3DViewer from "@/components/Exercise3DViewer";
+import { gearNeed, noGearSubs } from "@/lib/exerciseSwaps";
 
-export function SupersetTransitionModal({ show, activeCardio, workout, currentExerciseIndex, cardioTimer, formatTime, startCardio, stopCardio, skipSupersetTransition, stopCardioAndContinueSuperset }) {
+export function SupersetTransitionModal({ show, activeCardio, workout, currentExerciseIndex, cardioTimer, formatTime, startCardio, stopCardio, skipSupersetTransition, stopCardioAndContinueSuperset, onSwapNext }) {
   if (!show) return null;
   return (
     <AnimatePresence>
@@ -35,6 +36,12 @@ export function SupersetTransitionModal({ show, activeCardio, workout, currentEx
                       ) : (<Target className="w-8 h-8 text-gray-600" />)}
                     </div>
                     <p className="text-sm font-semibold text-white">{workout.exercises[currentExerciseIndex + 1].exercise_name}</p>
+                    {onSwapNext && (
+                      <button onClick={onSwapNext} aria-label="Swap the next exercise"
+                        className="mt-2 w-full min-h-[44px] rounded-lg bg-[#00e5ff] text-black text-xs font-black flex items-center justify-center gap-1 active:scale-95 transition-transform">
+                        <RefreshCw className="w-4 h-4" aria-hidden="true" /> SWAP EXERCISE
+                      </button>
+                    )}
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-2 mb-4" role="group" aria-label="Cardio activity options">
@@ -205,23 +212,52 @@ export function SupersetConfigModal({ show, selections, onToggle, onApply, onClo
   );
 }
 
-export function SwapExerciseModal({ show, exercises, currentCategory, searchQuery, onSearch, onSwap, onClose }) {
+// 2026-12-16: the list used to filter on currentExercise.category, which the
+// workout's own exercise rows often don't carry, so it could come up nearly
+// empty. Category now comes from the exercise library, search covers every
+// exercise, and a move that needs a bar / dip spot / bench gets its floor
+// substitutes at the top (lib/exerciseSwaps.js).
+export function SwapExerciseModal({ show, exercises, current, currentCategory, takenIds = [], searchQuery, onSearch, onSwap, onClose }) {
   if (!show) return null;
+  const curName = current?.exercise_name || "";
+  const lib = current?.exercise_id ? exercises.find(e => e.id === current.exercise_id) : null;
+  const category = lib?.category || current?.category || currentCategory;
+  const taken = new Set(takenIds);
+  const pool = exercises.filter(e => e.name !== curName && !taken.has(e.id));
+  const need = gearNeed(curName);
+  const subs = noGearSubs(curName, pool.map(e => e.name)).map(n => pool.find(e => e.name === n)).filter(Boolean);
+  const subIds = new Set(subs.map(e => e.id));
+  const q = (searchQuery || "").toLowerCase();
+  const list = pool.filter(e => !subIds.has(e.id))
+    .filter(e => q ? (e.name.toLowerCase().includes(q) || (e.description || "").toLowerCase().includes(q))
+                   : (!category || e.category === category || e.category === 'full_body'));
   return (
     <AnimatePresence>
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
         className="fixed inset-0 bg-black/90 backdrop-blur-sm flex items-center justify-center z-[9999] p-4" onClick={onClose} style={{ backgroundColor: 'rgba(0, 0, 0, 0.9)' }}>
         <Card className="bg-gray-900 w-full max-w-lg border-gray-800 my-auto flex flex-col" style={{ maxHeight: 'calc(100vh - 4rem)' }} onClick={e => e.stopPropagation()}>
           <CardContent className="p-4 sm:p-6 flex flex-col overflow-hidden" style={{ maxHeight: 'calc(100vh - 4rem)' }}>
-            <h3 className="text-lg sm:text-xl font-bold mb-3 text-white flex-shrink-0">Swap Exercise</h3>
+            <h3 className="text-lg sm:text-xl font-bold text-white flex-shrink-0">Swap Exercise</h3>
+            <p className="text-xs text-gray-400 mb-3 flex-shrink-0">Replacing <span className="text-white font-semibold">{curName}</span>{current?.swapped_from && current.swapped_from !== curName ? ` (was ${current.swapped_from})` : ""}</p>
             <div className="relative mb-3 flex-shrink-0">
               <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 w-4 h-4" />
               <Input placeholder="Search exercises..." value={searchQuery} onChange={(e) => onSearch(e.target.value)} className="pl-10 bg-gray-800 border-gray-700 text-white" />
             </div>
             <div className="overflow-y-auto flex-1 space-y-2" style={{ minHeight: '200px' }}>
-              {exercises.filter(ex => ex.category === currentCategory || ex.category === 'full_body')
-                .filter(ex => !searchQuery || ex.name.toLowerCase().includes(searchQuery.toLowerCase()) || (ex.description && ex.description.toLowerCase().includes(searchQuery.toLowerCase())))
-                .map(exercise => (
+              {subs.length > 0 && !q && (
+                <>
+                  <p className="text-xs font-bold text-amber-300">{need?.label}? Do one of these instead:</p>
+                  {subs.map(exercise => (
+                    <button key={`sub-${exercise.id}`} onClick={() => onSwap(exercise)} className="w-full text-left p-2 sm:p-3 rounded-lg bg-[#00e5ff]/10 border border-[#00e5ff]/60 min-h-[48px]">
+                      <div className="font-semibold text-white text-sm sm:text-base">{exercise.name}</div>
+                      {exercise.description && <div className="text-xs text-gray-400 mt-1 line-clamp-2">{exercise.description}</div>}
+                    </button>
+                  ))}
+                  <p className="text-xs font-bold text-gray-400 pt-1">More options</p>
+                </>
+              )}
+              {list.length === 0 && <p className="text-xs text-gray-500 text-center py-4">No match. Try another search.</p>}
+              {list.map(exercise => (
                   <button key={exercise.id} onClick={() => onSwap(exercise)} className="w-full text-left p-2 sm:p-3 rounded-lg bg-gray-800/50 hover:bg-gray-700 transition-colors border border-gray-700 hover:border-brand-blue">
                     <div className="font-semibold text-white text-sm sm:text-base">{exercise.name}</div>
                     <div className="text-xs text-gray-400 mt-1">{exercise.description}</div>

@@ -67,7 +67,7 @@ function writeCustomDepths(map) {
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
-export default function RepTracker({ exerciseName, targetReps, onComplete, onClose, defaultFacingMode = "user", exerciseEmoji = "", setLabel = "", paused = false, onPause, autoAdvance = false, onCountChange, keepCameraAlive = false, secondsLeft = null, timedMode = false, strictDepth = false, customConfig = null, countingEnabled = true, previewImageUrl = null, previewCue = "", previewTip = "" }) {
+export default function RepTracker({ exerciseName, targetReps, onComplete, onClose, defaultFacingMode = "user", exerciseEmoji = "", setLabel = "", paused = false, onPause, autoAdvance = false, onCountChange, keepCameraAlive = false, secondsLeft = null, timedMode = false, strictDepth = false, customConfig = null, countingEnabled = true, previewImageUrl = null, previewCue = "", previewTip = "", onArmedChange, resetSignal = 0, onReset }) {
   // How-to card on the camera view (2026-11-15) — open by default, collapses
   // to a GUIDE chip so it never has to sit over the body for the whole set.
   const [showGuide, setShowGuide] = useState(true);
@@ -153,6 +153,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
   const distDoneRef    = useRef(false);  // guards against firing onComplete twice
   const [distPhase,      setDistPhase]      = useState("calibrating"); // 'calibrating' | 'tracking'
   const [calProgress,    setCalProgress]    = useState(0);
+  const [calReason,      setCalReason]      = useState("not_visible"); // why calibration is waiting
   const [distFeet,       setDistFeet]       = useState(0);   // travelled from the mark
   const [distTracking,   setDistTracking]   = useState(false);
   const [distConfidence, setDistConfidence] = useState("poor");
@@ -593,10 +594,11 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                 const c = dt.calibrate(lm);
                 setCalProgress(c.progress);
                 setDistTracking(c.tracking);
+                setCalReason(c.reason || "hold");
                 if (c.ready) {
                   distPhaseRef.current = "tracking";
                   setDistPhase("tracking");
-                  speakOnce("Reference set. Crawl when you are ready.");
+                  speakOnce("Go!");
                 }
               } else {
                 const d = dt.update(lm);
@@ -615,6 +617,8 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
           }
           // Only count when: not paused, single confident person
           else if (counter && !pausedRef.current && !isMulti) {
+            // Frame aspect for metrics that mix x and y (sit-up torso rise).
+            if (vW > 0 && vH > 0) counter.aspect = vW / vH;
             const u = counter.update(lm);
             lastUpdateRef.current = u;
             // Finding 4a (2026-08-20): the no-pose banner (React state) could
@@ -856,6 +860,14 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
   // The parent commits these reps even if DONE is never pressed (timer expiry,
   // skip, end-workout). Fixes "0 reps in summary" for timed exercises.
   useEffect(() => { onCountChange?.(repCount); }, [repCount]); // eslint-disable-line
+  // Distance mode: report FEET live, so a timed set, Skip or End records the
+  // crawl instead of 0 (doc 51, rebuilt 2026-12-14).
+  useEffect(() => { if (exerciseConfig?.mode === "distance") onCountChange?.(distFeet); }, [distFeet]); // eslint-disable-line
+  // Armed = the set can run. False while a distance move is still calibrating,
+  // so the parent's countdown doesn't eat the setup time.
+  useEffect(() => {
+    onArmedChange?.(!(exerciseConfig?.mode === "distance" && distPhase === "calibrating"));
+  }, [distPhase, exerciseConfig?.mode]); // eslint-disable-line
 
   // ── Auto-advance when rep target is reached (goal mode) ────────
   useEffect(() => {
@@ -974,6 +986,20 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
     setShowExPicker(false);
   }
 
+  // 2026-12-16: the parent can restart the set (bottom-bar Reset), and our own
+  // RESET tells the parent so it can restart its clock too. Jace: "the reset
+  // button needs to reset the clock and the rep count."
+  const resetSignalRef = useRef(resetSignal);
+  useEffect(() => {
+    if (resetSignalRef.current === resetSignal) return;
+    resetSignalRef.current = resetSignal;
+    resetCount();
+  }, [resetSignal]); // eslint-disable-line react-hooks/exhaustive-deps
+  function handleResetPress() {
+    resetCount();
+    onReset?.();
+  }
+
   function resetCount() {
     setRepCount(0);
     setPartials(0);
@@ -987,6 +1013,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
       distPhaseRef.current = "calibrating";
       setDistPhase("calibrating");
       setCalProgress(0);
+      setCalReason("not_visible");
       setDistFeet(0);
     }
   }
@@ -1042,9 +1069,18 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
           className="flex items-center justify-between px-4 pb-3 bg-[#0a1628]/95 border-b border-white/10"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
         >
-          <button onClick={handleClose} className="w-9 h-9 bg-black/60 rounded-full flex items-center justify-center border border-white/20">
-            <X className="w-5 h-5 text-white" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button onClick={handleClose} className="w-9 h-9 bg-black/60 rounded-full flex items-center justify-center border border-white/20">
+              <X className="w-5 h-5 text-white" />
+            </button>
+            {/* Pause on the tap-count screen too (doc 56, rebuilt 2026-12-14). */}
+            {onPause && (
+              <button onClick={onPause} aria-label={paused ? "Resume" : "Pause"}
+                className={`w-9 h-9 rounded-full flex items-center justify-center border ${paused ? "bg-green-600/30 border-green-500/50" : "bg-yellow-600/20 border-yellow-500/40"}`}>
+                {paused ? <PlayIcon className="w-4 h-4 text-green-400" /> : <Pause className="w-4 h-4 text-yellow-400" />}
+              </button>
+            )}
+          </div>
           <button onClick={() => setShowExPicker((p) => !p)} className="flex items-center gap-2 bg-black/60 rounded-full px-3 py-1.5 border border-white/20">
             <span className="w-2 h-2 rounded-full flex-shrink-0" style={{ backgroundColor: exerciseConfig?.color }} />
             <span className="text-white text-sm font-bold truncate max-w-[160px]">{exerciseConfig?.name || exerciseName}</span>
@@ -1133,7 +1169,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
               className="flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
               <span className="text-white text-xl font-black leading-none">−1</span>
             </button>
-            <button onClick={resetCount}
+            <button onClick={handleResetPress}
               className="flex-shrink-0 flex flex-col items-center justify-center gap-1 w-14 h-14 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
               <RotateCcw className="w-5 h-5 text-gray-400" />
               <span className="text-gray-400 text-[10px] font-bold leading-none">RESET</span>
@@ -1532,35 +1568,36 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                 hold still, and the apparent body size recorded there becomes the
                 yardstick for the rest of the crawl. Nothing can be measured
                 before this, so it owns the screen until it's done. */}
-            {isDistanceMode && distPhase === "calibrating" && (
-              <div className="absolute inset-0 z-20 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center px-6 text-center">
-                <Crosshair className="w-10 h-10 text-[#06b6d4] mb-3" />
-                <p className="text-white font-bold text-lg leading-tight">
-                  Stand {exerciseConfig?.calibrateFeet ?? 6} ft from the phone
-                </p>
-                <p className="text-gray-400 text-sm mt-2 max-w-xs leading-snug">
-                  Face the camera and hold still for a second. That one known distance
-                  is what turns your size on screen into feet.
-                </p>
-
-                <div className="w-48 h-2 bg-white/10 rounded-full mt-5 overflow-hidden">
-                  <div className="h-full bg-[#06b6d4] transition-all duration-150"
-                    style={{ width: `${Math.round(calProgress * 100)}%` }} />
+            {isDistanceMode && distPhase === "calibrating" && (() => {
+              // 2026-12-14 (doc 51, rebuilt): a card, not a full-screen cover,
+              // so you can see yourself in frame while setting up.
+              const msg = {
+                not_visible: ["I can't see you", "Get your whole body in frame, hips toward the phone."],
+                too_close:   ["Too close to the phone", `Go to your start line, ${exerciseConfig?.calibrateFeet ?? 6} ft in front of the phone.`],
+                standing:    ["Get down into the crawl", "Hands and feet on the floor, knees hovering, on the start line."],
+                hold:        ["Hold still…", "Stay in the crawl on the line until you hear Go."],
+              }[calReason] || ["Hold still…", ""];
+              const good = calReason === "hold";
+              return (
+                <div className="absolute inset-x-3 bottom-28 z-20 flex justify-center pointer-events-none">
+                  <div className="w-full max-w-sm rounded-2xl bg-black/85 border border-[#06b6d4]/50 px-4 py-3 text-center">
+                    <div className="flex items-center justify-center gap-2">
+                      <Crosshair className="w-5 h-5 text-[#06b6d4]" />
+                      <p className={`font-bold text-base ${good ? "text-green-400" : "text-amber-300"}`}>{msg[0]}</p>
+                    </div>
+                    <p className="text-gray-300 text-xs mt-1 leading-snug">{msg[1]}</p>
+                    <div className="w-full h-2 bg-white/10 rounded-full mt-3 overflow-hidden">
+                      <div className="h-full bg-[#06b6d4] transition-all duration-150"
+                        style={{ width: `${Math.round(calProgress * 100)}%` }} />
+                    </div>
+                    <p className="text-[10px] text-gray-500 mt-2 leading-relaxed">
+                      Setup: phone upright on the floor, {exerciseConfig?.calibrateFeet ?? 6} ft behind your start line, facing down the lane.
+                      Crawl straight away from it. Good to about 15 ft, rough to 30 ft.
+                    </p>
+                  </div>
                 </div>
-                <p className={`text-xs mt-2 font-semibold ${distTracking ? "text-green-400" : "text-amber-400"}`}>
-                  {distTracking ? "Hold still…" : "Step into frame — I can't see you"}
-                </p>
-
-                <div className="mt-6 bg-white/5 border border-white/10 rounded-xl px-4 py-3 max-w-xs">
-                  <p className="text-[11px] text-gray-400 leading-relaxed">
-                    Put the phone at the <span className="text-white font-semibold">start line</span>,
-                    facing down the lane, and crawl straight away from it.
-                    Good to about 15 ft, rough to 30 ft, and past that a phone
-                    can't see you well enough to measure — use DONE to log it.
-                  </p>
-                </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Round 20: skeleton toggle moved into the bottom bar */}
           </div>
@@ -1696,7 +1733,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                 <Activity className={`w-5 h-5 ${showSkeleton ? "text-[#00a9ff]" : "text-gray-500"}`} />
                 <span className={`text-[9px] font-bold leading-none ${showSkeleton ? "text-[#00a9ff]" : "text-gray-500"}`}>SKEL</span>
               </button>
-              <button onClick={resetCount}
+              <button onClick={handleResetPress}
                 className="flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
                 <RotateCcw className="w-5 h-5 text-gray-400" />
                 <span className="text-gray-400 text-[9px] font-bold leading-none">RESET</span>

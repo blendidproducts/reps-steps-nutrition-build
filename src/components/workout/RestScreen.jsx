@@ -2,7 +2,7 @@ import React from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { Plus, Minus, Square, Footprints, Route, Zap, Target, Link as LinkIcon } from "lucide-react";
+import { Plus, Minus, Square, Footprints, Route, Zap, Target, Link as LinkIcon, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 // Bike / swim cardio (2026-11-19)
 import MoreCardio from "@/components/workout/MoreCardio";
@@ -12,7 +12,7 @@ import { thumbImg } from "@/lib/imgOpt";
 export default function RestScreen({
   isResting, activeCardio, workout, currentExerciseIndex, currentExercise,
   restTimer, restCardioTotal, extendedRestTime, cardioTimer, formatTime,
-  addRestTime, startCardio, stopCardio, skipRest, openSupersetModal
+  addRestTime, startCardio, stopCardio, skipRest, openSupersetModal, onSwapNext
 }) {
   if (!isResting) return null;
 
@@ -75,6 +75,13 @@ export default function RestScreen({
                       </div>
                       <p className="text-[9px] font-semibold text-white line-clamp-2">{currentExercise?.exercise_name}</p>
                       <p className="text-[9px] text-gray-400">{currentExercise?.metric === 'time' ? `${currentExercise?.target_time}s` : `${currentExercise?.target_reps} reps`}</p>
+                      {/* 2026-12-16: no bar / dip spot? swap the next move here */}
+                      {onSwapNext && (
+                        <button onClick={onSwapNext} aria-label="Swap the next exercise"
+                          className="mt-1.5 w-full min-h-[40px] rounded-lg bg-[#00e5ff] text-black text-[11px] font-black flex items-center justify-center gap-1 active:scale-95 transition-transform">
+                          <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" /> SWAP
+                        </button>
+                      )}
                     </div>
                   </div>
                   {currentExercise?.instructions && (

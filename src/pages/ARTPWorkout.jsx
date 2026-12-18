@@ -25,6 +25,8 @@ import RepTracker, { releaseSharedCamera } from "@/components/workout/RepTracker
 // Auto Track (2026-10-29): live camera on the get-ready card, hands-free start.
 import { AutoTrackCamera, ClipTray, getAutoTrack, setAutoTrack as saveAutoTrack } from "@/components/workout/AutoTrack";
 import { matchExercise } from "@/lib/exerciseTracking";
+// Mid-workout swap when there is no bar / dip spot (2026-12-16)
+import { gearNeed, noGearSubs } from "@/lib/exerciseSwaps";
 import StepTracker from "@/components/StepTracker";
 import BuildStamp from "@/components/BuildStamp";
 import { thumbImg, mediumImg } from "@/lib/imgOpt";
@@ -47,7 +49,7 @@ import {
   Save, Edit2, CheckCircle, Link as LinkIcon,
   Footprints, Route, Square, Plus, Minus, SkipForward,
   AlertTriangle, Activity, Repeat, BarChart2, Camera,
-  Pause, Target, Flame, Share2, Copy,
+  Pause, Target, Flame, Share2, Copy, ArrowLeftRight, Search,
 } from "lucide-react";
 import { toast } from "sonner";
 // Round 27: workout share card (Canvas-rendered PNG + full detail text).
@@ -75,7 +77,7 @@ const ALL_EXERCISES = [
   { name: "Wide Push-Up",    cue: "Side view · hands wider than shoulders · chest to floor",  emoji: "💪", cameraTip: "Place phone on floor beside you" },
   { name: "Diamond Push-Up", cue: "Side view · hands form a diamond · elbows tight",          emoji: "🔺", cameraTip: "Place phone on floor beside you" },
   { name: "Incline Push-Up", cue: "Side view · hands on elevated surface · lower chest",       emoji: "📈", cameraTip: "Place phone on floor beside you" },
-  { name: "Decline Push-Up", cue: "Feet elevated · upper-chest focus · manual rep count",       emoji: "📉", cameraTip: "No camera needed — tap the screen to count reps", manual: true },
+  { name: "Decline Push-Up", cue: "Feet elevated · lower chest · full lockout",       emoji: "📉", cameraTip: "Phone low in front of your hands · hands, shoulders and hips in frame", beta: true },
   { name: "Tricep Dip",      cue: "Side view · lower until 90° elbow · full extension up",      emoji: "🪑", cameraTip: "Place phone at hip height to side" },
   // "Tricep Extension" removed (Round 14) — duplicated Tricep Dip in the builder
   // and isn't one of the 83 canonical DB exercises (no image, same elbow tracking).
@@ -85,15 +87,15 @@ const ALL_EXERCISES = [
   { name: "Pistol Squat",    cue: "Side view · one leg forward · control the descent",          emoji: "🦩", cameraTip: "Place phone at hip height to side", beta: true },
   // Scored in FEET, not reps — the tracker measures how far you crawl away from
   // the phone. See DistanceTracker in exerciseTracking.js for the range limit.
-  { name: "Bear Crawl",      cue: "20 ft · crawl straight away from the phone · knees hover",    emoji: "🐻", cameraTip: "Phone on the ground at the START line, facing down the lane", beta: true },
+  { name: "Bear Crawl",      cue: "20 ft · crawl straight away from the phone · knees hover",    emoji: "🐻", cameraTip: "Phone upright (portrait) on the floor, 6 ft BEHIND your start line · get in the crawl on the line and hold still for Go", beta: true },
   // ── Manual-count moves (2026-11-04) ──
   // JT: "Burpees are not being tracked at all... I need to be able to input the
   // number manually." These run RepTracker in manual mode (no camera, no
   // MediaPipe): tap anywhere to count, −1 to undo, TYPE # to enter the total.
-  { name: "Burpee",           cue: "Squat · kick back to plank · chest down · jump up",  emoji: "🔥", cameraTip: "No tracking — tap to count, or type your number", manual: true },
+  { name: "Burpee",           cue: "Squat · kick back to plank · chest down · jump up",  emoji: "🔥", cameraTip: "Side view · phone on the floor or a chair 6–8 ft away · head to feet in frame", beta: true },
   { name: "Mountain Climber", cue: "Plank · drive knees to chest · hips level",            emoji: "⛰️", cameraTip: "No tracking — tap to count, or type your number", manual: true, group: "abs" },
-  { name: "Sit-Up",           cue: "Knees bent · chest to knees · control the descent",    emoji: "🧘", cameraTip: "No tracking — tap to count, or type your number", manual: true, group: "abs" },
-  { name: "Crunch",           cue: "Knees bent · shoulder blades off the floor",           emoji: "🎯", cameraTip: "No tracking — tap to count, or type your number", manual: true, group: "abs" },
+  { name: "Sit-Up",           cue: "Knees bent · chest to knees · control the descent",    emoji: "🧘", cameraTip: "Phone on the floor at your side, a few feet away. Whole body in frame.", beta: true, group: "abs" },
+  { name: "Crunch",           cue: "Knees bent · shoulder blades off the floor",           emoji: "🎯", cameraTip: "Phone on the floor at your side, a few feet away. Whole body in frame.", beta: true, group: "abs" },
   { name: "Bicycle Crunch",   cue: "Elbow to opposite knee · extend the other leg",        emoji: "🚲", cameraTip: "No tracking — tap to count, or type your number", manual: true, group: "abs" },
   // ── Abs section (2026-11-15) ──
   // Bar-hanging moves are camera-tracked (hip angle, side view). JT: hanging
@@ -111,12 +113,72 @@ const ALL_EXERCISES = [
 ];
 const ABS_EXERCISES = ALL_EXERCISES.filter(e => e.group === "abs");
 
+// ── Your own exercises (2026-12-14) ──────────────────────────────────────────
+// JT: AiRTP was "missing the ability to add in manual workouts". Any move can
+// now be added by name. It runs like Burpee: tap to count or type the number,
+// and the entry screen waits for the real count at the end of each set. Kept
+// on this phone (localStorage); saved workouts carry the names, and loading a
+// saved workout with a move AiRTP doesn't know adds it here instead of
+// dropping it.
+const CUSTOM_KEY = "artp_custom_exercises";
+const customEntry = (name) => ({
+  name, custom: true, manual: true, emoji: "✍️",
+  cue: "Your exercise · tap to count, or type your number",
+  cameraTip: "No tracking — tap to count, or type your number",
+});
+function readCustomNames() {
+  try {
+    const v = JSON.parse(localStorage.getItem(CUSTOM_KEY) || "[]");
+    return Array.isArray(v) ? v.filter(n => typeof n === "string" && n.trim()) : [];
+  } catch (_) { return []; }
+}
+let CUSTOM_EXERCISES = readCustomNames().map(customEntry);
+const allExercises = () => [...ALL_EXERCISES, ...CUSTOM_EXERCISES];
+const findEx = (name) => allExercises().find(e => e.name === name);
+// One stable object per (original → swapped) pair, so effects keyed on the
+// current exercise don't re-run on every render after a swap.
+const _swapCache = new Map();
+function swappedEntry(orig, ex) {
+  const k = `${orig}\u2192${ex.name}`;
+  const hit = _swapCache.get(k);
+  if (hit && hit.name === ex.name && hit.cue === ex.cue) return hit;
+  const v = { ...ex, swappedFrom: orig };
+  _swapCache.set(k, v);
+  return v;
+}
+// Returns the names that were new.
+function addCustomExercises(names) {
+  const known = new Set(allExercises().map(e => e.name.toLowerCase()));
+  const added = [];
+  for (const raw of names) {
+    const n = String(raw || "").trim().slice(0, 40);
+    if (!n || known.has(n.toLowerCase())) continue;
+    known.add(n.toLowerCase());
+    added.push(n);
+  }
+  if (added.length) {
+    CUSTOM_EXERCISES = [...CUSTOM_EXERCISES, ...added.map(customEntry)];
+    try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(CUSTOM_EXERCISES.map(e => e.name))); } catch (_) {}
+  }
+  return added;
+}
+function removeCustomExercise(name) {
+  CUSTOM_EXERCISES = CUSTOM_EXERCISES.filter(e => e.name !== name);
+  try { localStorage.setItem(CUSTOM_KEY, JSON.stringify(CUSTOM_EXERCISES.map(e => e.name))); } catch (_) {}
+}
+// Match a saved name to a built-in move ignoring case, else keep it as-is.
+const canonicalName = (n) => {
+  const t = String(n || "").trim();
+  const hit = allExercises().find(e => e.name.toLowerCase() === t.toLowerCase());
+  return hit ? hit.name : t;
+};
+
 // Stable per-name config that forces RepTracker into manual tap mode. Cached so
 // RepTracker gets the same object on every render.
 const _manualCfgCache = new Map();
 function manualConfigFor(name) {
   if (!name) return null;
-  if (!ALL_EXERCISES.some(e => e.name === name && e.manual)) return null;
+  if (!allExercises().some(e => e.name === name && e.manual)) return null;
   if (!_manualCfgCache.has(name)) {
     let base = null;
     try { base = matchExercise(name); } catch (_) {}
@@ -132,7 +194,9 @@ const REST_DEFAULT  = 30;
 const SAVE_KEY      = "artp_saved_program";
 
 // Conditioning preset: cardio/explosive movements
-const CONDITIONING_EXERCISES = new Set(["Jumping Jack", "High Knee", "Jump Squat", "Butt Kicker"]);
+// Burpee (2026-12-14): camera-counted Beta, but tap-to-count stays as a backup
+// and the set ends on the number-entry screen to correct the count.
+const CONDITIONING_EXERCISES = new Set(["Jumping Jack", "High Knee", "Jump Squat", "Butt Kicker", "Burpee"]);
 
 // ── Warm-up routine — optional guided mobility sequence before the ARTP circuit ──
 // Light, no-equipment moves to raise heart rate and loosen joints. Each runs on a
@@ -173,7 +237,7 @@ function formatTime(s) {
 }
 
 // ── Exercise Preview Card — shown before each exercise starts ─────────────────
-function ExercisePreviewCard({ exercise, setNum, totalSets, onStart, imageUrl, onActiveRecovery, weight = 0, weightUnit = "lb", onWeightChange, autoTrack = false, onToggleAutoTrack, autoArmed = true }) {
+function ExercisePreviewCard({ exercise, setNum, totalSets, onStart, imageUrl, onActiveRecovery, weight = 0, weightUnit = "lb", onWeightChange, autoTrack = false, onToggleAutoTrack, autoArmed = true, onSwap }) {
   // Auto Track only applies to moves the camera can count.
   const camTrackable = !exercise?.manual && (() => { try { return matchExercise(exercise?.name)?.trackable !== false; } catch (_) { return false; } })();
   const showAutoCam = autoTrack && camTrackable;
@@ -254,6 +318,23 @@ function ExercisePreviewCard({ exercise, setNum, totalSets, onStart, imageUrl, o
           </AnimatePresence>
         )}
 
+        {/* Swap (2026-12-16): no bar, no dip spot, no bench → pick another move */}
+        {onSwap && !started && (
+          <div className="z-10 w-full max-w-xs">
+            {exercise.swappedFrom && (
+              <p className="text-[11px] text-[#00e5ff] text-center mb-1">Swapped in for {exercise.swappedFrom}</p>
+            )}
+            {gearNeed(exercise.name) && (
+              <p className="text-[11px] text-amber-300 text-center mb-1">Needs gear · {gearNeed(exercise.name).label.toLowerCase()}? Swap it.</p>
+            )}
+            <button onClick={onSwap}
+              className="w-full py-3 rounded-2xl border-2 border-[#00e5ff] bg-[#00e5ff]/10 text-[#00e5ff] font-black text-sm flex items-center justify-center gap-2 active:scale-95 transition-transform"
+              style={{ minHeight: 48 }}>
+              <ArrowLeftRight className="w-5 h-5" /> SWAP EXERCISE
+            </button>
+          </div>
+        )}
+
         {/* Auto Track switch — right under START so it can be flipped mid-workout */}
         {onToggleAutoTrack && camTrackable && !started && (
           <button onClick={onToggleAutoTrack}
@@ -324,7 +405,7 @@ function ExercisePreviewCard({ exercise, setNum, totalSets, onStart, imageUrl, o
 
 // ── Guided Rest Screen — styled to match RestScreen.jsx ──────────────────────
 function GuidedRestScreen({ nextExercise, nextImageUrl, prevExercise, nextSetNum, totalSets, isLastExercise, totalSteps, onSkip, onEndWorkout,
-  exercises = [], exerciseIndex = 0, currentSet = 1, supersets, onAddSet, onCardioChange, burnSlot = null }) {
+  exercises = [], exerciseIndex = 0, currentSet = 1, supersets, onAddSet, onCardioChange, burnSlot = null, onSwapNext }) {
   const [restSecs,     setRestSecs]    = useState(REST_DEFAULT);
   const [cardioMode,   setCardioMode]  = useState(null); // null | a key of CARDIO_TYPES (walk/jog/sprint/mtb/road_bike/swim)
   const [cardioTimer,  setCardioTimer] = useState(0);
@@ -494,6 +575,13 @@ function GuidedRestScreen({ nextExercise, nextImageUrl, prevExercise, nextSetNum
                         <div className="text-2xl mb-1">{nextExercise.emoji}</div>
                       )}
                       <p className="text-[10px] font-semibold text-white leading-tight">{nextExercise.name}</p>
+                      {onSwapNext && (
+                        <button onClick={onSwapNext}
+                          className="mt-2 w-full py-2 rounded-lg bg-[#00e5ff] text-black text-[11px] font-black flex items-center justify-center gap-1 active:scale-95 transition-transform"
+                          style={{ minHeight: 40 }}>
+                          <ArrowLeftRight className="w-3.5 h-3.5" /> SWAP
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-3 flex items-center justify-center">
@@ -562,7 +650,7 @@ function GuidedRestScreen({ nextExercise, nextImageUrl, prevExercise, nextSetNum
                             }`}>
                               {ex.name}
                             </span>
-                            {supersets?.has?.(ex.name) && (
+                            {supersets?.has?.(ex.swappedFrom || ex.name) && (
                               <span className="text-[8px] font-bold text-purple-300 bg-purple-500/20 rounded px-1 py-0.5 shrink-0">
                                 SS
                               </span>
@@ -727,7 +815,7 @@ function MidExerciseRecovery({ totalSteps, onClose }) {
 // ── Exit Confirm Sheet ────────────────────────────────────────────────────────
 function ExitConfirmSheet({ onConfirm, onCancel }) {
   return createPortal(
-    <div className="fixed inset-0 flex items-end justify-center" style={{ zIndex: 100000, paddingBottom: "env(safe-area-inset-bottom, 0px)" }}>
+    <div className="fixed inset-0 flex items-end justify-center" style={{ zIndex: 100002, paddingBottom: "env(safe-area-inset-bottom, 0px)" }}>
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onCancel} />
       <motion.div
         initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
@@ -748,6 +836,95 @@ function ExitConfirmSheet({ onConfirm, onCancel }) {
           <button onClick={onConfirm} className="w-full py-3.5 rounded-xl bg-red-600 text-white font-black text-base active:scale-95 transition-transform">End Workout</button>
           <button onClick={onCancel} className="w-full py-3.5 rounded-xl border border-gray-700 text-gray-300 font-semibold text-sm active:scale-95 transition-transform">Keep Going</button>
         </div>
+      </motion.div>
+    </div>,
+    document.body
+  );
+}
+
+// ── Swap exercise sheet (2026-12-16) ─────────────────────────────────────────
+// Jace: "I need a swap exercise button in the middle of the workout ... We
+// need the ability to swap out exercises that don't have a pull-up bar,
+// hanging bar, or a place to do tricep dip." Opens from the preview card, the
+// rest screen's Up Next card and the bottom bar. A move that needs gear gets
+// its floor substitutes first. The swap holds for the rest of this workout
+// (every remaining set); the saved workout keeps the original.
+function SwapSheet({ currentName, originalName, takenNames = [], onPick, onCancel }) {
+  const [q, setQ] = useState("");
+  const [own, setOwn] = useState("");
+  const taken = new Set(takenNames);
+  const pool = allExercises().filter(e => e.name !== currentName && !taken.has(e.name));
+  const need = gearNeed(currentName);
+  const subs = noGearSubs(currentName, pool.map(e => e.name)).map(findEx).filter(Boolean);
+  const subNames = new Set(subs.map(e => e.name));
+  const ql = q.trim().toLowerCase();
+  const rest = pool.filter(e => !subNames.has(e.name) && (!ql || e.name.toLowerCase().includes(ql) || (e.cue || "").toLowerCase().includes(ql)));
+  const canRestore = originalName && originalName !== currentName && !taken.has(originalName);
+  const addOwn = () => {
+    const n = own.trim().slice(0, 40);
+    if (!n) return;
+    addCustomExercises([n]);
+    const hit = allExercises().find(e => e.name.toLowerCase() === n.toLowerCase());
+    if (hit) onPick(hit.name);
+  };
+  const Row = ({ ex, highlight }) => (
+    <button onClick={() => onPick(ex.name)}
+      className={`w-full flex items-center gap-3 text-left rounded-xl border px-3 py-2.5 active:scale-[0.98] transition-transform ${highlight ? "border-[#00e5ff]/60 bg-[#00e5ff]/10" : "border-gray-700 bg-gray-800/60"}`}
+      style={{ minHeight: 52 }}>
+      <span className="text-2xl leading-none w-8 text-center">{ex.emoji}</span>
+      <span className="flex-1 min-w-0">
+        <span className="block text-white text-sm font-bold">{ex.name}</span>
+        <span className="block text-gray-400 text-[11px] truncate">{ex.cue}</span>
+      </span>
+      <ArrowLeftRight className="w-4 h-4 text-[#00e5ff] flex-shrink-0" />
+    </button>
+  );
+  return createPortal(
+    <div className="fixed inset-0 flex items-end justify-center" style={{ zIndex: 100002, paddingBottom: "env(safe-area-inset-bottom, 0px)" }}>
+      <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onCancel} />
+      <motion.div
+        initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }}
+        transition={{ type: "spring", damping: 28, stiffness: 300 }}
+        className="relative w-full max-w-lg bg-[#0b1220] rounded-t-3xl border-t border-[#00e5ff]/30 px-4 pt-4 pb-4 z-10 flex flex-col"
+        style={{ maxHeight: "88vh" }}>
+        <div className="w-10 h-1 bg-gray-600 rounded-full mx-auto mb-3 flex-shrink-0" />
+        <div className="flex-shrink-0 mb-3">
+          <p className="text-[#00e5ff] text-[11px] font-bold uppercase tracking-widest">Swap exercise</p>
+          <p className="text-white text-lg font-black leading-tight">{currentName}</p>
+          <p className="text-gray-400 text-xs">The new move takes its place for the rest of this workout.</p>
+        </div>
+        <div className="flex-1 overflow-y-auto min-h-0 space-y-2 pb-2" style={{ WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }}>
+          {subs.length > 0 && (
+            <>
+              <p className="text-amber-300 text-xs font-bold pt-1">{need?.label}? Do one of these instead:</p>
+              {subs.map(ex => <Row key={ex.name} ex={ex} highlight />)}
+            </>
+          )}
+          {canRestore && findEx(originalName) && (
+            <>
+              <p className="text-gray-400 text-xs font-bold pt-2">Back to the original</p>
+              <Row ex={findEx(originalName)} />
+            </>
+          )}
+          <div className="relative pt-2">
+            <Search className="absolute left-3 top-1/2 mt-1 -translate-y-1/2 w-4 h-4 text-gray-500" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search all exercises"
+              className="w-full bg-gray-900 border border-gray-700 rounded-xl pl-9 pr-3 py-2.5 text-white text-sm outline-none focus:border-[#00e5ff]/60" />
+          </div>
+          {rest.map(ex => <Row key={ex.name} ex={ex} />)}
+          {rest.length === 0 && <p className="text-gray-500 text-xs text-center py-2">No match. Add it as your own below.</p>}
+          <div className="pt-2">
+            <p className="text-gray-400 text-xs font-bold mb-1">✍️ Or type your own (tap to count)</p>
+            <div className="flex gap-2">
+              <input value={own} onChange={e => setOwn(e.target.value)} placeholder="e.g. Superman" maxLength={40}
+                onKeyDown={e => { if (e.key === "Enter") addOwn(); }}
+                className="flex-1 min-w-0 bg-gray-900 border border-gray-700 rounded-xl px-3 py-2.5 text-white text-sm outline-none focus:border-[#00e5ff]/60" />
+              <button onClick={addOwn} disabled={!own.trim()}
+                className="px-4 rounded-xl bg-[#00e5ff] text-black font-black text-sm disabled:opacity-40 active:scale-95">USE</button>
+            </div>
+          </div>
+        </div>
+        <button onClick={onCancel} className="flex-shrink-0 mt-2 w-full py-3 rounded-xl border border-gray-700 text-gray-300 font-semibold text-sm active:scale-95 transition-transform">Keep {currentName}</button>
       </motion.div>
     </div>,
     document.body
@@ -849,7 +1026,7 @@ function AmrapBar({ exName, exEmoji, exerciseIndex, total, setNum, totalSets, el
 // beside the step counter — about a 20px touch target, and on a Z Flip the End
 // button sat under the step pill. Fixed to the bottom, 56px tall, clear of the
 // gesture bar. Rendered for every active phase, including rest and recovery.
-function ControlBar({ isPaused, showTimeControls, onPause, onAddTime, onResetTimer, onEndWorkout }) {
+function ControlBar({ isPaused, showTimeControls, showReset = false, onPause, onAddTime, onResetTimer, onEndWorkout, onSwap }) {
   const btn = "flex flex-col items-center justify-center gap-0.5 min-h-[56px] rounded-xl font-bold active:scale-95 transition";
 
   // Publish our own height as a CSS variable so the screens underneath can keep
@@ -881,7 +1058,7 @@ function ControlBar({ isPaused, showTimeControls, onPause, onAddTime, onResetTim
         zIndex: 100000,
         paddingBottom: "max(env(safe-area-inset-bottom, 0px), 10px)",
       }}>
-      <div className={`grid gap-2 ${showTimeControls ? "grid-cols-4" : "grid-cols-2"}`}>
+      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${2 + (showTimeControls ? 1 : 0) + (showReset ? 1 : 0) + (onSwap ? 1 : 0)}, minmax(0, 1fr))` }}>
         <button onClick={onPause} aria-label={isPaused ? "Resume workout" : "Pause workout"}
           className={`${btn} ${isPaused ? "bg-green-500 text-black" : "bg-yellow-500 text-black"}`}>
           <span className="text-lg leading-none">{isPaused ? "▶" : "⏸"}</span>
@@ -896,11 +1073,22 @@ function ControlBar({ isPaused, showTimeControls, onPause, onAddTime, onResetTim
           </button>
         )}
 
-        {showTimeControls && (
-          <button onClick={onResetTimer} aria-label="Reset this exercise timer"
+        {/* 2026-12-16: Reset restarts the set: clock AND rep count (Jace:
+            "the reset button needs to reset the clock and the rep count").
+            Shown in every working mode, not only timed. */}
+        {showReset && (
+          <button onClick={onResetTimer} aria-label="Reset this set: clock and rep count"
             className={`${btn} border border-white/25 text-white`}>
             <span className="text-lg leading-none">⟲</span>
             <span className="text-[10px] uppercase tracking-wide">Reset</span>
+          </button>
+        )}
+
+        {onSwap && (
+          <button onClick={onSwap} aria-label="Swap exercise"
+            className={`${btn} bg-[#00e5ff] text-black`}>
+            <ArrowLeftRight className="w-5 h-5" />
+            <span className="text-[10px] uppercase tracking-wide">Swap</span>
           </button>
         )}
 
@@ -1069,7 +1257,7 @@ function CompletionScreen({ scores, totalSteps, elapsedSecs, totalSets, exercise
           </div>
           <div className="divide-y divide-gray-800">
             {Object.entries(byExercise).map(([name, sets], i) => {
-              const ex = ALL_EXERCISES.find(e => e.name === name);
+              const ex = findEx(name);
               const total = sets.reduce((a, s) => a + s.reps, 0);
               const u = sets[0]?.unit === 'ft' ? 'ft' : 'reps';
               const exVol = sets.reduce((a, s) => a + volumeOf(s), 0);
@@ -1584,6 +1772,10 @@ function ARTPWorkoutInner() {
   const [currentSet,     setCurrentSet]     = useState(1);
   const [countdownSecs,  setCountdownSecs]  = useState(3);
   const [timerSecs,      setTimerSecs]      = useState(45);
+  // False while the tracker is still calibrating (bear crawl), so the timed
+  // countdown waits for "Go" (doc 51, rebuilt 2026-12-14).
+  const [trackerArmed,   setTrackerArmed]   = useState(true);
+  useEffect(() => { if (phase !== "working") setTrackerArmed(true); }, [phase]);
   const [scores,         setScores]         = useState([]); // { name, reps, set, isSuperset, unit, weight, weightUnit }
   // Added weight for the set about to be done (0 = bodyweight). The ref is what
   // finishExercise reads, so a timer expiry can never record a stale weight.
@@ -1637,7 +1829,17 @@ function ARTPWorkoutInner() {
     }).catch(() => {});
   }, []);
 
-  const activeList = ALL_EXERCISES.filter(e => selected.has(e.name));
+  // Mid-workout swaps (2026-12-16): original name → swapped-in name. Kept apart
+  // from `selected` because activeList follows the library order, so renaming
+  // a selected move would move it to another slot.
+  const [swaps, setSwaps] = useState({});
+  const baseList   = allExercises().filter(e => selected.has(e.name));
+  const activeList = baseList.map(e => {
+    const to = swaps[e.name];
+    const ex = to && findEx(to);
+    return ex ? swappedEntry(e.name, ex) : e;
+  });
+  const isSSEx     = (ex) => !!ex && supersets.has(ex.swappedFrom || ex.name);
   const currentEx  = activeList[exerciseIndex];
   const isLastEx   = exerciseIndex === activeList.length - 1;
 
@@ -1661,7 +1863,7 @@ function ARTPWorkoutInner() {
     v: 1, savedAt: Date.now(), phase, mode,
     exerciseIndex, currentSet, totalSets, timePerEx, timerSecs,
     elapsedSecs, totalSteps, scores,
-    selectedNames: [...selected], supersetNames: [...supersets],
+    selectedNames: [...selected], supersetNames: [...supersets], swaps,
     targetRepsPerEx, repGoalPerEx,
   };
 
@@ -1675,7 +1877,7 @@ function ARTPWorkoutInner() {
   // every second and would hammer localStorage for no benefit — the interval
   // below keeps the clock and step count fresh instead.
   useEffect(() => { writeSession(); },
-    [phase, mode, exerciseIndex, currentSet, scores, totalSteps, writeSession]);
+    [phase, mode, exerciseIndex, currentSet, scores, totalSteps, swaps, writeSession]);
 
   // The moments that actually matter: a call, a notification, or the screen
   // locking. pagehide also fires on the process teardown visibilitychange can
@@ -1700,6 +1902,7 @@ function ARTPWorkoutInner() {
     if (!s) return;
     if (Array.isArray(s.selectedNames) && s.selectedNames.length) setSelected(new Set(s.selectedNames));
     if (Array.isArray(s.supersetNames)) setSupersets(new Set(s.supersetNames));
+    setSwaps(s.swaps && typeof s.swaps === "object" ? s.swaps : {});
     setMode(s.mode ?? null);
     setExerciseIndex(s.exerciseIndex ?? 0);
     setCurrentSet(s.currentSet ?? 1);
@@ -1733,7 +1936,7 @@ function ARTPWorkoutInner() {
   // settings, so "Start" brings back the same session.
   const buildArtpTemplate = () => ({
     source: "artp",
-    exercises: ALL_EXERCISES.filter(e => selected.has(e.name)).map(e => ({
+    exercises: allExercises().filter(e => selected.has(e.name)).map(e => ({
       exercise_name: e.name,
       sets: totalSets,
       target_reps: mode === "goal" ? repGoalPerEx : mode === "time" ? targetRepsPerEx : 0,
@@ -1784,7 +1987,7 @@ function ARTPWorkoutInner() {
       if (p.timePerEx) setTimePerEx(p.timePerEx);
       setSavedName(p.name);
       toast.success(`Loaded "${p.name}" · ${p.sets || 3} sets — press START`);
-    } else if (exName && ALL_EXERCISES.some(a => a.name === exName)) {
+    } else if (exName && allExercises().some(a => a.name === exName)) {
       setSelected(new Set([exName]));
       setSupersets(new Set());
       setTotalSets(3);
@@ -1803,8 +2006,12 @@ function ARTPWorkoutInner() {
         const rows = await base44.entities.SavedWorkout.filter({ id });
         const w = rows?.[0];
         if (!w) { toast.error("That saved workout wasn't found"); return; }
-        const names = (w.exercises || []).map(e => e.exercise_name).filter(n => ALL_EXERCISES.some(a => a.name === n));
-        if (!names.length) { toast.error("None of that workout's exercises are camera-trackable"); return; }
+        // Moves AiRTP doesn't have become your own (tap-to-count) moves
+        // instead of being dropped (2026-12-14).
+        const names = [...new Set((w.exercises || []).map(e => canonicalName(e.exercise_name)).filter(Boolean))];
+        if (!names.length) { toast.error("That saved workout has no exercises"); return; }
+        const added = addCustomExercises(names);
+        if (added.length) bumpCustom();
         setSelected(new Set(names));
         setSupersets(new Set((w.exercises || []).filter(e => e.superset_with_next).map(e => e.exercise_name)));
         const st = w.artp_settings || {};
@@ -1845,6 +2052,28 @@ function ARTPWorkoutInner() {
     const count = 6 + Math.floor(Math.random() * 7);
     setSelected(new Set(shuffle(ALL_EXERCISES).slice(0, count).map(e => e.name)));
     setSupersets(new Set());
+  };
+
+  // Re-render when your own moves change (they live in a module-level list).
+  const [, setCustomVersion] = useState(0);
+  const bumpCustom = () => setCustomVersion(v => v + 1);
+  const [customName, setCustomName] = useState("");
+  const addCustom = () => {
+    const n = customName.trim();
+    if (!n) return;
+    const known = findEx(canonicalName(n));
+    const name = known ? known.name : n.slice(0, 40);
+    if (!known) addCustomExercises([name]);
+    setSelected(prev => new Set([...prev, name]));
+    setCustomName("");
+    bumpCustom();
+    toast.success(known ? `${name} is already in the list — selected it` : `Added ${name} · tap to count or type your reps`);
+  };
+  const deleteCustom = (name) => {
+    removeCustomExercise(name);
+    setSelected(prev => { const s = new Set(prev); s.delete(name); return s; });
+    setSupersets(prev => { const s = new Set(prev); s.delete(name); return s; });
+    bumpCustom();
   };
 
   const toggleExercise = (name) => {
@@ -1937,7 +2166,7 @@ function ARTPWorkoutInner() {
   const finishExercise = useCallback((reps) => {
     clearInterval(timerRef.current);
     const w = unitFor(currentEx.name) === 'reps' ? setWeightRef.current : { weight: 0, unit: setWeightRef.current.unit };
-    const newScore = { name: currentEx.name, reps: reps || 0, set: currentSet, isSuperset: supersets.has(currentEx.name), unit: unitFor(currentEx.name), weight: w.weight || 0, weightUnit: w.unit };
+    const newScore = { name: currentEx.name, reps: reps || 0, set: currentSet, isSuperset: isSSEx(currentEx), unit: unitFor(currentEx.name), weight: w.weight || 0, weightUnit: w.unit };
     setScores(prev => {
       const updated = [...prev, newScore];
       if (isLastEx && currentSet >= totalSets) {
@@ -2025,7 +2254,7 @@ function ARTPWorkoutInner() {
   // Per-exercise timed countdown — stops when paused
   useEffect(() => {
     if (phase !== "working" || mode !== "time") return;
-    if (isPaused) { clearInterval(timerRef.current); return; }
+    if (isPaused || !trackerArmed) { clearInterval(timerRef.current); return; }
     clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
       setTimerSecs(s => {
@@ -2036,7 +2265,7 @@ function ARTPWorkoutInner() {
       });
     }, 1000);
     return () => clearInterval(timerRef.current);
-  }, [phase, mode, exerciseIndex, currentSet, isPaused]);
+  }, [phase, mode, exerciseIndex, currentSet, isPaused, trackerArmed]);
 
   useEffect(() => {
     if (phase === "working" && mode === "time" && timerSecs === 0) endSetRef.current(pendingReps.current);
@@ -2059,7 +2288,7 @@ function ARTPWorkoutInner() {
 
   const handleStart = () => {
     if (!mode || activeList.length === 0) return;
-    setExerciseIndex(0); setCurrentSet(1); setScores([]);
+    setExerciseIndex(0); setCurrentSet(1); setScores([]); setSwaps({});
     setCountdownSecs(3); setTimerSecs(timePerEx);
     setElapsedSecs(0); setTotalSteps(0); setPauseReasons(new Set());
     pendingReps.current = 0; aiRepsRef.current = 0; manualRepsRef.current = 0;
@@ -2069,7 +2298,7 @@ function ARTPWorkoutInner() {
   };
 
   const handleRestart = () => {
-    setExerciseIndex(0); setCurrentSet(1); setScores([]);
+    setExerciseIndex(0); setCurrentSet(1); setScores([]); setSwaps({});
     setCountdownSecs(3); setTimerSecs(timePerEx);
     setElapsedSecs(0); setTotalSteps(0); setPauseReasons(new Set());
     pendingReps.current = 0; aiRepsRef.current = 0; manualRepsRef.current = 0;
@@ -2135,10 +2364,47 @@ function ARTPWorkoutInner() {
     speak(`${secs} seconds added`, 1.05, 1.05);
   }, []);
 
+  // 2026-12-16: Reset restarts the whole set, clock AND rep count. Before,
+  // the bottom-bar Reset only refilled the timer and RepTracker's RESET only
+  // zeroed the count. Both buttons now land here. `resetNonce` tells
+  // RepTracker to zero its count and remounts the tap counter.
+  const [resetNonce, setResetNonce] = useState(0);
   const resetTimer = useCallback(() => {
     setTimerSecs(timePerEx);
-    speak("Timer reset", 1.05, 1.05);
+    pendingReps.current = 0; aiRepsRef.current = 0; manualRepsRef.current = 0;
+    setResetNonce(n => n + 1);
+    speak("Set reset", 1.05, 1.05);
   }, [timePerEx]);
+
+  // ── Swap exercise (2026-12-16) ────────────────────────────────────────────
+  const [swapSlot, setSwapSlot] = useState(null);   // index in activeList, or null
+  const nextSlot = isLastEx ? (currentSet < totalSets ? 0 : null) : exerciseIndex + 1;
+  const openSwap = (slot) => {
+    if (slot == null || !activeList[slot]) return;
+    addPauseReason("swap");
+    setSwapSlot(slot);
+  };
+  const closeSwap = () => { setSwapSlot(null); removePauseReason("swap"); };
+  const applySwap = (newName) => {
+    const slot = swapSlot;
+    closeSwap();
+    const orig = baseList[slot]?.name;
+    if (!orig || !newName) return;
+    setSwaps(prev => {
+      const n = { ...prev };
+      if (newName === orig) delete n[orig]; else n[orig] = newName;
+      return n;
+    });
+    // Swapping the move you're on: back to its preview so you can set up for
+    // the new one. Reps from the abandoned move aren't recorded.
+    if (slot === exerciseIndex && (phase === "working" || phase === "preview")) {
+      clearInterval(timerRef.current);
+      pendingReps.current = 0; aiRepsRef.current = 0; manualRepsRef.current = 0;
+      setTimerSecs(timePerEx);
+      setPhase("preview");
+    }
+    speak(`Swapped to ${newName}`, 1.05, 1.05);
+  };
 
   /**
    * Round 28: manual rep correction.
@@ -2225,7 +2491,7 @@ function ARTPWorkoutInner() {
     setShowExitSheet(false);
     setScores(prev => {
       const extra = (currentEx && pendingReps.current > 0)
-        ? [{ name: currentEx.name, reps: pendingReps.current, set: currentSet, isSuperset: supersets.has(currentEx.name), unit: unitFor(currentEx.name),
+        ? [{ name: currentEx.name, reps: pendingReps.current, set: currentSet, isSuperset: isSSEx(currentEx), unit: unitFor(currentEx.name),
              weight: unitFor(currentEx.name) === 'reps' ? (setWeightRef.current.weight || 0) : 0, weightUnit: setWeightRef.current.unit }]
         : [];
       const finalScores = [...prev, ...extra];
@@ -2507,7 +2773,7 @@ function ARTPWorkoutInner() {
             </div>
             <div className="flex items-center gap-1.5 flex-shrink-0">
               <button
-                onClick={() => setSelected(new Set(ALL_EXERCISES.map(e => e.name)))}
+                onClick={() => setSelected(new Set(allExercises().map(e => e.name)))}
                 className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-blue-300 bg-blue-500/10 border border-blue-500/40 active:scale-95 transition-transform">
                 Select all
               </button>
@@ -2520,7 +2786,23 @@ function ARTPWorkoutInner() {
           </div>
           <div className="divide-y divide-gray-800/50">
             {/* 2026-11-15: abs grouped under their own header at the bottom. */}
-            {[...ALL_EXERCISES.filter(e => e.group !== "abs"), { _header: "abs" }, ...ABS_EXERCISES].map((ex) => {
+            {[...ALL_EXERCISES.filter(e => e.group !== "abs"), { _header: "abs" }, ...ABS_EXERCISES, { _header: "custom" }, ...CUSTOM_EXERCISES].map((ex) => {
+              if (ex._header === "custom") return (
+                <div key="hdr-custom" className="px-3 py-2.5 bg-cyan-500/10 space-y-2">
+                  <p className="text-[#00e5ff] text-xs font-black tracking-widest">✍️ YOUR OWN EXERCISES</p>
+                  <p className="text-gray-400 text-[10px] leading-snug">Any move, by name. No camera: tap to count or type your reps at the end of each set.</p>
+                  <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); addCustom(); }}>
+                    <input value={customName} onChange={(e) => setCustomName(e.target.value)} maxLength={40}
+                      placeholder="e.g. Superman, Pull-Up, Kettlebell Swing"
+                      aria-label="Exercise name"
+                      className="flex-1 min-w-0 bg-[#0a0f1e] border border-gray-700 rounded-lg px-3 py-2 text-white text-sm placeholder-gray-600 focus:outline-none focus:border-[#00e5ff]" />
+                    <button type="submit" disabled={!customName.trim()}
+                      className="px-3 py-2 rounded-lg text-xs font-black text-[#020817] bg-[#00e5ff] disabled:opacity-40 active:scale-95 flex items-center gap-1">
+                      <Plus className="w-3.5 h-3.5" /> ADD
+                    </button>
+                  </form>
+                </div>
+              );
               if (ex._header) return (
                 <div key="hdr-abs" className="flex items-center justify-between px-3 py-2.5 bg-yellow-500/10">
                   <p className="text-yellow-400 text-xs font-black tracking-widest">🎯 ABS & CORE</p>
@@ -2549,6 +2831,12 @@ function ARTPWorkoutInner() {
                     <button onClick={() => toggleSuperset(ex.name)} title="Superset with next"
                       className={`p-1.5 rounded-lg transition-all active:scale-90 ${isSS ? "bg-purple-500/30 text-purple-400 border border-purple-500/40" : "text-gray-700 border border-gray-700"}`}>
                       <LinkIcon className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {ex.custom && (
+                    <button onClick={() => deleteCustom(ex.name)} aria-label={`Remove ${ex.name}`} title="Remove"
+                      className="p-1.5 rounded-lg text-gray-500 border border-gray-700 active:scale-90">
+                      <X className="w-3.5 h-3.5" />
                     </button>
                   )}
                   {ex.manual
@@ -2743,12 +3031,39 @@ function ARTPWorkoutInner() {
         <ControlBar
           isPaused={isPaused}
           showTimeControls={phase === "working" && mode === "time"}
+          showReset={phase === "working"}
           onPause={handlePauseToggle}
           onAddTime={() => addTime(30)}
           onResetTimer={resetTimer}
           onEndWorkout={handleEndWorkout}
+          onSwap={phase === "working" ? () => openSwap(exerciseIndex)
+            : phase === "rest" && nextSlot != null ? () => openSwap(nextSlot)
+            : undefined}
         />
       )}
+
+      {/* 2026-12-16: ONE end-workout sheet for every phase. It used to be
+          rendered only inside the working, rep-entry and rest screens, so End
+          on the preview ("START NOW") and warm-up screens set the flag and
+          nothing appeared: Jace could not end the workout from there. */}
+      <AnimatePresence>
+        {isWorkoutActive && showExitSheet && (
+          <ExitConfirmSheet key="exit-global" onConfirm={confirmEndWorkout} onCancel={() => setShowExitSheet(false)} />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {isWorkoutActive && swapSlot != null && activeList[swapSlot] && (
+          <SwapSheet
+            key={`swap-${swapSlot}`}
+            currentName={activeList[swapSlot].name}
+            originalName={baseList[swapSlot]?.name}
+            takenNames={activeList.filter((_, i) => i !== swapSlot).map(e => e.name)}
+            onPick={applySwap}
+            onCancel={closeSwap}
+          />
+        )}
+      </AnimatePresence>
 
       {/* ── Warm-up ───────────────────────────────────────────────── */}
       {phase === "warmup" && (
@@ -2779,6 +3094,7 @@ function ARTPWorkoutInner() {
       {phase === "preview" && createPortal(
         <>
           <ExercisePreviewCard
+            key={`pv-${exerciseIndex}-${currentSet}-${currentEx?.name}`}
             exercise={currentEx}
             setNum={currentSet}
             totalSets={totalSets}
@@ -2791,6 +3107,7 @@ function ARTPWorkoutInner() {
             autoTrack={autoTrack}
             onToggleAutoTrack={toggleAutoTrack}
             autoArmed={!showMidRest}
+            onSwap={() => openSwap(exerciseIndex)}
           />
           <AnimatePresence>
             {showMidRest && (
@@ -2817,11 +3134,6 @@ function ARTPWorkoutInner() {
             totalSets={totalSets}
             onSave={saveEnteredReps}
           />
-          <AnimatePresence>
-            {showExitSheet && (
-              <ExitConfirmSheet key="exit-entry" onConfirm={confirmEndWorkout} onCancel={() => setShowExitSheet(false)} />
-            )}
-          </AnimatePresence>
         </>,
         document.body
       )}
@@ -2846,11 +3158,9 @@ function ARTPWorkoutInner() {
             supersets={supersets}
             onAddSet={() => { setTotalSets(s => s + 1); speak("Set added", 1.05, 1.05); }}
             onCardioChange={setRestCardio}
+            onSwapNext={nextSlot != null ? () => openSwap(nextSlot) : undefined}
             burnSlot={<BurnMeter compact kcal={burn.kcal} rate={burn.rate} met={burnMet} age={burnStats.age} weightIsDefault={burnStats.weightIsDefault} />}
           />
-          {showExitSheet && (
-            <ExitConfirmSheet key="exit" onConfirm={confirmEndWorkout} onCancel={() => setShowExitSheet(false)} />
-          )}
         </AnimatePresence>,
         document.body
       )}
@@ -2883,9 +3193,6 @@ function ARTPWorkoutInner() {
               (active recovery "did nothing"; exit sheet was at risk too). */}
           {createPortal(
             <AnimatePresence>
-              {showExitSheet && (
-                <ExitConfirmSheet onConfirm={confirmEndWorkout} onCancel={() => setShowExitSheet(false)} />
-              )}
               {showMidRest && (
                 <MidExerciseRecovery
                   key="mid-rest"
@@ -2929,7 +3236,7 @@ function ARTPWorkoutInner() {
               totalSets={totalSets}
               elapsedSecs={elapsedSecs}
               totalSteps={totalSteps}
-              isSS={supersets.has(currentEx?.name)}
+              isSS={isSSEx(currentEx)}
               kcal={burn.kcal}
               isPaused={isPaused}
               onPause={handlePauseToggle}
@@ -2958,16 +3265,19 @@ function ARTPWorkoutInner() {
               aiRepsRef.current = c;
               pendingReps.current = Math.max(aiRepsRef.current, manualRepsRef.current);
             }}
+            onArmedChange={setTrackerArmed}
             paused={isPaused}
             /* No onPause: pausing now lives in the persistent ControlBar below,
                which is 56px tall instead of 14. Passing it would stack two
                pause buttons and squeeze the DONE button. */
             onComplete={handleRepTrackerComplete}
             onClose={handleEndWorkout}
+            resetSignal={resetNonce}
+            onReset={resetTimer}
           />
           {CONDITIONING_EXERCISES.has(currentEx?.name) && (
             <ManualRepCounter
-              key={`mc-${exerciseIndex}-set${currentSet}`}
+              key={`mc-${exerciseIndex}-set${currentSet}-r${resetNonce}`}
               onCount={(n) => {
                 manualRepsRef.current = n;
                 pendingReps.current = Math.max(aiRepsRef.current, manualRepsRef.current);
