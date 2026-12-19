@@ -11,6 +11,7 @@ import ProgramDayPopup from "@/components/ProgramDayPopup";
 import MobileHeader from "@/components/MobileHeader";
 import MobileRouteTransition from "@/components/MobileRouteTransition";
 import Chatbot from "@/components/Chatbot";
+import CoachTicker from "@/components/CoachTicker";
 import ProgramReminderPopup from "@/components/dashboard/ProgramReminderPopup";
 import SyncIndicator from "@/components/SyncIndicator";
 import { useScrollMemory } from "@/hooks/useScrollMemory";
@@ -523,7 +524,8 @@ export default function Layout({ children, currentPageName }) {
               position: 'relative',
               // Reserve space for the fixed bottom nav + safe area on mobile.
               // --nav-h is defined in the style block above (68px mobile, 0 desktop).
-              paddingBottom: 'calc(var(--nav-h, 68px) + env(safe-area-inset-bottom, 0px))',
+              // + --ticker-h: CoachTicker (doc 67) sets it to 30px while shown, else 0.
+              paddingBottom: 'calc(var(--nav-h, 68px) + var(--ticker-h, 0px) + env(safe-area-inset-bottom, 0px))',
             }} 
             id="main-content"
           >
@@ -533,6 +535,8 @@ export default function Layout({ children, currentPageName }) {
           </div>
 
           {/* Bottom Navigation Bar - Mobile Only (hidden on full-screen workout pages) */}
+          {/* Coaching ticker (doc 67): logged-in users, hidden during workouts */}
+          <CoachTicker hidden={hideBottomNav || isFullScreenWorkout} />
           {!hideBottomNav && <BottomNav activeTab={activeTab} navigateToTab={navigateToTab} />}
           <Chatbot />
         </main>
