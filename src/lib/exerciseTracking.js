@@ -527,6 +527,167 @@ export function makeShoulderHeightMetric() {
   };
 }
 
+// ── Dips and decline push-ups (2026-12-21, doc 69) ───────────────────────────
+// JT field test 2026-12-21: "Tracking was not working on tricep dip. Literally,
+// the legs were getting in the way." and decline push-up "not working very well
+// at all". His rule for both: track the joints that matter and ignore the legs.
+//   Tricep dip: the working joint is the ELBOW; a rep is the elbow bending to
+//     90 degrees and locking back out.
+//   Decline:    feet up above the shoulders; track the shoulders travelling
+//     down toward the hands, and an elbow at 90 degrees is a full rep.
+//
+// What was wrong:
+//   - elbowAngle() AVERAGED both arms whenever both looked "visible". From the
+//     side only one arm is really seen; MediaPipe still guesses the far arm,
+//     and it parks the guessed elbow/wrist on the legs. Half of every reading
+//     came from a leg.
+//   - The decline used the push-up metric, which gives no reading until it
+//     has seen the HIPS. With the feet up and the phone low in front, the hips
+//     hide behind the head and shoulders, so the counter could sit at "no
+//     reading" for the whole set.
+//   - Its rep line (65% of the top) sat deeper than a 90-degree elbow.
+
+const LOWER_BODY = [23, 24, 25, 26, 27, 28, 29, 30, 31, 32];
+const LEG_POINTS = [25, 26, 27, 28, 29, 30, 31, 32]; // knees, ankles, feet
+
+/** 90th percentile of a short rolling buffer (a robust "max"). */
+function p90(buf) {
+  const s = [...buf].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(s.length * 0.9))];
+}
+
+/** Picks ONE arm and reads its elbow angle, never an average of two.
+ *  An arm is rejected for the frame when:
+ *   - any of shoulder/elbow/wrist is under 0.5 visibility;
+ *   - a knee, ankle or foot point sits on its elbow or wrist (a leg in the way,
+ *     or the far arm guessed onto a leg);
+ *   - either segment is foreshortened under 60% of its usual length (the arm
+ *     points at the lens, so the 2D angle is not the real bend);
+ *   - the angle is under minAngle (no dip or push-up bends that far; the
+ *     August decline readings of 38-48 degrees were this).
+ *  The side that worked last is kept until it fails 5 frames running, so the
+ *  reading doesn't flip between arms. Returns null when no arm is usable. */
+export function makeArmPicker({ minAngle = 50 } = {}) {
+  const seg = { L: { u: [], f: [] }, R: { u: [], f: [] } };
+  let side = null, bad = 0;
+  const read = (lm, s, tol) => {
+    const [a, b, c] = s === 'L' ? [11, 13, 15] : [12, 14, 16];
+    const S = lm[a], E = lm[b], W = lm[c];
+    if (Math.min(S?.visibility ?? 0, E?.visibility ?? 0, W?.visibility ?? 0) < 0.5) return null;
+    for (const i of LEG_POINTS) {
+      const p = lm[i];
+      if (!p || (p.visibility ?? 0) < 0.3) continue;
+      if (getDist(p, W) < tol || getDist(p, E) < tol) return null;
+    }
+    const u = getDist(S, E), f = getDist(E, W);
+    const m = seg[s];
+    m.u.push(u); m.f.push(f);
+    if (m.u.length > 45) { m.u.shift(); m.f.shift(); }
+    if (m.u.length >= 5 && (u < p90(m.u) * 0.6 || f < p90(m.f) * 0.6)) return null;
+    const angle = getAngle(S, E, W);
+    if (angle < minAngle) return null;
+    const vis = (S.visibility + E.visibility + W.visibility) / 3;
+    return { angle, vis, z: ((S.z || 0) + (E.z || 0) + (W.z || 0)) / 3 };
+  };
+  return (lm, scale) => {
+    const tol = Math.max(0.02, (scale || 0.2) * 0.2);
+    const L = read(lm, 'L', tol), R = read(lm, 'R', tol);
+    let pick = null;
+    if (side && (side === 'L' ? L : R)) { pick = side === 'L' ? L : R; bad = 0; }
+    else {
+      if (side && ++bad < 5) return null;   // the locked arm blinked: hold
+      const best = L && R ? ((L.vis - L.z) >= (R.vis - R.z) ? 'L' : 'R') : L ? 'L' : R ? 'R' : null;
+      if (!best) return null;
+      side = best; bad = 0; pick = best === 'L' ? L : R;
+    }
+    return pick.angle;
+  };
+}
+
+/** Tricep dip / bar dip: the elbow angle of the one arm the camera really
+ *  sees, legs ignored, median of 3 frames so one bad frame can't count or
+ *  break a rep. Reads ~170 locked out, ~90 at a 90-degree elbow. */
+export function makeDipElbowMetric() {
+  const pick = makeArmPicker({ minAngle: 50 });
+  const sBuf = [], aBuf = [];
+  return (lm) => {
+    const s = bodyScale(lm);
+    if (s) { sBuf.push(s); if (sBuf.length > 15) sBuf.shift(); }
+    const a = pick(lm, sBuf.length ? median(sBuf) : null);
+    if (a == null) return null;
+    aBuf.push(a);
+    if (aBuf.length > 3) aBuf.shift();
+    return median(aBuf);
+  };
+}
+
+/** Decline push-up: shoulder height above the hands (the push-up signal), with
+ *  a posture gate built from the WHOLE lower body instead of the hips alone,
+ *  and the elbow as a second way to reach depth.
+ *
+ *  Posture. Any visible hip, knee, ankle or foot point at or above shoulder
+ *  height = feet up, you're in position. Every lower-body point well below the
+ *  shoulders for 3 frames = standing (no reading; the push-up lesson that a
+ *  standing "top" poisons the set). Nothing of the lower body visible keeps the
+ *  last answer for ~3 s, so hips hidden behind the head don't stop the count.
+ *  Never seen in position = no reading (face at the phone while setting up).
+ *
+ *  Depth. Shoulder height above the hands, as on every push-up. If the clearer
+ *  arm is seen side-on with the elbow at 95 degrees or less while the shoulders
+ *  have already come down past the arm line, the reading is pulled to half of
+ *  your recent top, which is past the rep line: elbows at 90 = a rep. */
+export function makeDeclineMetric() {
+  const pick = makeArmPicker({ minAngle: 55 });
+  const sBuf = [], rBuf = [], tops = [];
+  let mode = null, upRun = 0, noLower = 0, elbowRun = 0, ruler = null;
+  return (lm) => {
+    const shOk = (lm[11]?.visibility ?? 0) >= 0.4 && (lm[12]?.visibility ?? 0) >= 0.4;
+    if (!shOk) return null;
+    const hipOk = (lm[23]?.visibility ?? 0) >= 0.4 && (lm[24]?.visibility ?? 0) >= 0.4;
+    const sNow = bodyScale(lm);
+    if (hipOk && sNow) { sBuf.push(sNow); if (sBuf.length > 15) sBuf.shift(); }
+    const shY = getMid(lm[11], lm[12]).y;
+    const wr = [lm[15], lm[16]].filter((p) => (p?.visibility ?? 0) >= 0.4);
+    // Ruler: body size when the hips have been seen, otherwise the first
+    // straight-arm shoulder-to-hand height (frozen; the camera doesn't move).
+    let scale = sBuf.length ? median(sBuf) : ruler;
+    const lower = LOWER_BODY.map((i) => lm[i]).filter((p) => (p?.visibility ?? 0) >= 0.4);
+    const unit = scale || sNow || 0.2;
+    if (lower.length) {
+      noLower = 0;
+      const highest = Math.min(...lower.map((p) => p.y));
+      const standing = (highest - shY) / unit > 0.6;
+      upRun = standing ? upRun + 1 : 0;
+      if (upRun >= 3) mode = 'up';
+      else if ((highest - shY) / unit < 0.35) mode = 'decline';
+    } else if (++noLower >= 45) { mode = null; }
+    if (mode !== 'decline') {
+      if (mode === 'up') { sBuf.length = 0; ruler = null; }
+      rBuf.length = 0; tops.length = 0; elbowRun = 0;
+      return null;
+    }
+    if (!wr.length) return null;
+    const wristY = wr.reduce((a, p) => a + p.y, 0) / wr.length;
+    if (!scale) {
+      if (wristY - shY <= 0.02) return null;
+      ruler = scale = (wristY - shY);
+    }
+    let raw = ((wristY - shY) / scale) * 100;
+    if (raw > 150 || raw < -60) return null;
+    tops.push(raw);
+    if (tops.length > 45) tops.shift();
+    const top = p90(tops);
+    const elbow = pick(lm, scale);
+    elbowRun = elbow != null && elbow <= 95 ? elbowRun + 1 : 0;
+    if (elbowRun >= 2 && tops.length >= 10 && top > 1 && raw <= top * 0.85) {
+      raw = Math.min(raw, top * 0.5);
+    }
+    rBuf.push(raw);
+    if (rBuf.length > 3) rBuf.shift();
+    return median(rBuf);
+  };
+}
+
 /** Apparent body width in normalized image units — the raw signal the distance
  *  tracker measures. Averages shoulder width and hip width when both are
  *  visible, falls back to whichever one is. Returns null when neither is.
@@ -969,12 +1130,20 @@ export const EXERCISE_LIBRARY = [
     trackable: 'experimental',
     category: 'Push',
     color: '#ef4444',
-    makeMetric: makeShoulderHeightMetric,
+    // 2026-12-21 (doc 69): own metric. The push-up one waited to see the hips
+    // before it would read, and with the feet up the hips hide behind the
+    // head. makeDeclineMetric gates on ANY lower-body point at or above the
+    // shoulders ("legs in the air"), and an elbow seen at 90 degrees counts.
+    makeMetric: makeDeclineMetric,
     topWindowMs: 3000,
     transitFramesRequired: 0,
     depthFramesRequired: 1,
     getAngle: (lm) => shoulderHeightMetric(lm),
-    relativeDepth: { arm: 0.78, rep: 0.65, partial: 0.73 },
+    // 2026-12-21: rep line 0.72 (was 0.65). With the shoulders over the hands,
+    // a 90-degree elbow leaves the shoulders at ~72% of their top height
+    // (sqrt(U^2+F^2)/(U+F)), so 0.65 asked for deeper than 90 from a front
+    // camera. Arm line raised to keep a real descent between the two.
+    relativeDepth: { arm: 0.84, rep: 0.72, partial: 0.79 },
     upThreshold: 80,
     downThreshold: 3,
     partialThreshold: 70,
@@ -1043,13 +1212,19 @@ export const EXERCISE_LIBRARY = [
     trackable: true,
     category: 'Push',
     color: '#f97316',
+    // 2026-12-21 (doc 69, JT: "the legs were getting in the way"): one arm's
+    // elbow, the one the camera really sees, with any arm that has a leg point
+    // on it thrown out. elbowAngle() averaged in the far arm, which MediaPipe
+    // guesses onto the legs. getAngle stays as the plain fallback for tests.
+    makeMetric: makeDipElbowMetric,
     getAngle: (lm) => elbowAngle(lm),
-    upThreshold: 150,
-    downThreshold: 100,
+    upThreshold: 150,     // locked out
+    downThreshold: 100,   // elbow at ~90 (a side camera reads a true 90 as 90-100)
+    partialThreshold: 130, // went down but not to 90: reported as a partial
     direction: 'down_then_up',
     minRepIntervalMs: 600,
     primaryJoint: 'Elbow',
-    formCues: ['Hips close to chair/bench', 'Lower until 90° elbow angle', 'Full extension at top'],
+    formCues: ['Phone at hip height, to your side', 'Lower until your elbow is at 90°', 'Lock out at the top'],
   },
   {
     id: 'tricep_extension',
