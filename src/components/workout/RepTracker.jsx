@@ -856,6 +856,24 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
     };
   }, []); // eslint-disable-line
 
+  // ── Bottom bar height (2026-12-28) ─────────────────────────────
+  // Publish the camera view's bottom-bar height (it already includes the ARTP
+  // control bar and safe area) so overlays above it sit clear of DONE instead
+  // of guessing a pixel offset.
+  const barObserverRef = useRef(null);
+  const bottomBarRef = useCallback((el) => {
+    const root = document.documentElement;
+    barObserverRef.current?.disconnect();
+    barObserverRef.current = null;
+    if (!el) { root.style.removeProperty("--rt-bar-h"); return; }
+    const apply = () => root.style.setProperty("--rt-bar-h", `${el.offsetHeight}px`);
+    apply();
+    if (typeof ResizeObserver !== "undefined") {
+      barObserverRef.current = new ResizeObserver(apply);
+      barObserverRef.current.observe(el);
+    }
+  }, []);
+
   // ── Live count reporting (Round 15) ────────────────────────────
   // The parent commits these reps even if DONE is never pressed (timer expiry,
   // skip, end-workout). Fixes "0 reps in summary" for timed exercises.
@@ -1663,7 +1681,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
 
           {/* ── Finished recording ──────────────────────────────────────── */}
           {recReady && !recording && (
-            <div className="absolute inset-x-0 z-30 px-4 pb-4" style={{ bottom: "calc(var(--artp-cb-h, 0px) + 96px)" }}>
+            <div className="absolute inset-x-0 z-30 px-4 pb-4" style={{ bottom: "var(--rt-bar-h, calc(var(--artp-cb-h, 0px) + 96px))" }}>
               <div className="rounded-2xl border border-[#00a9ff]/50 bg-[#041020]/95 backdrop-blur-sm p-4 space-y-2.5">
                 <div className="flex items-center gap-2">
                   <Video className="w-4 h-4 text-[#00a9ff]" />
@@ -1689,7 +1707,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
           )}
 
           {recError && (
-            <div className="absolute inset-x-0 z-30 px-4 pb-4" style={{ bottom: "calc(var(--artp-cb-h, 0px) + 96px)" }}>
+            <div className="absolute inset-x-0 z-30 px-4 pb-4" style={{ bottom: "var(--rt-bar-h, calc(var(--artp-cb-h, 0px) + 96px))" }}>
               <div className="rounded-2xl border border-red-500/50 bg-[#1a0606]/95 backdrop-blur-sm p-3 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
                 <p className="flex-1 text-[11px] text-red-200 leading-snug">{recError}</p>
@@ -1699,7 +1717,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
           )}
 
           {/* Bottom bar */}
-          <div className="bg-[#020817]/95 backdrop-blur-sm border-t border-white/10 px-4 pt-2 flex flex-col gap-2"
+          <div ref={bottomBarRef} className="bg-[#020817]/95 backdrop-blur-sm border-t border-white/10 px-4 pt-2 flex flex-col gap-2"
             style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 12px) + 12px + var(--artp-cb-h, 0px))' }}>
             {exerciseConfig?.formCues?.length > 0 && (
               <div className="w-full">
@@ -1707,15 +1725,24 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                 <p className="text-xs text-gray-300 leading-snug">{exerciseConfig.formCues[repCount % exerciseConfig.formCues.length]}</p>
               </div>
             )}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col gap-2 landscape:flex-row landscape:items-center">
+            {/* 2026-12-28: DONE has its own full-width row. It used to share one
+                with five fixed-width tools, which left it a sliver on a phone.
+                Sideways there is width to spare, so they share a row again. */}
+            <button onClick={handleDone}
+              className="w-full landscape:flex-1 h-14 flex-shrink-0 bg-[#00a9ff] hover:bg-[#0090e0] active:scale-95 transition-transform text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-[#00a9ff]/30">
+              <CheckCircle className="w-5 h-5" />
+              <span className="text-base">DONE — {shownCount} {unitLabel}</span>
+            </button>
+            <div className="flex items-center gap-2 landscape:flex-1">
               <button onClick={flipCamera}
-                className="flex-shrink-0 flex flex-col items-center justify-center gap-1 w-14 h-14 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
+                className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
                 <Camera className="w-5 h-5 text-white" />
                 <span className="text-white text-[10px] font-bold leading-none">{facingMode === "user" ? "FRONT" : "REAR"}</span>
               </button>
               {onPause && (
                 <button onClick={onPause}
-                  className={`flex-shrink-0 flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-2xl border active:scale-95 transition-transform ${
+                  className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 rounded-2xl border active:scale-95 transition-transform ${
                     paused
                       ? "bg-green-600/30 border-green-500/50"
                       : "bg-yellow-600/20 border-yellow-500/40"
@@ -1727,21 +1754,21 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                 </button>
               )}
               <button onClick={() => setShowSkeleton((p) => !p)}
-                className={`flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 rounded-2xl border active:scale-95 transition-transform ${
+                className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 rounded-2xl border active:scale-95 transition-transform ${
                   showSkeleton ? "bg-[#00a9ff]/30 border-[#00a9ff]/60" : "bg-gray-800 border-white/15"
                 }`}>
                 <Activity className={`w-5 h-5 ${showSkeleton ? "text-[#00a9ff]" : "text-gray-500"}`} />
                 <span className={`text-[9px] font-bold leading-none ${showSkeleton ? "text-[#00a9ff]" : "text-gray-500"}`}>SKEL</span>
               </button>
               <button onClick={handleResetPress}
-                className="flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
+                className="flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 bg-gray-800 rounded-2xl border border-white/15 active:scale-95 transition-transform">
                 <RotateCcw className="w-5 h-5 text-gray-400" />
                 <span className="text-gray-400 text-[9px] font-bold leading-none">RESET</span>
               </button>
               {/* Record the set. Long-press isn't discoverable enough for a
                   gym, so sound is its own small toggle beside it. */}
               <button onClick={recording ? stopRecording : startRecording}
-                className={`flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 rounded-2xl border active:scale-95 transition-transform ${
+                className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 rounded-2xl border active:scale-95 transition-transform ${
                   recording ? "bg-red-600/30 border-red-500/60" : "bg-gray-800 border-white/15"
                 }`}>
                 {recording
@@ -1755,7 +1782,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                     try { localStorage.setItem("rns_rec_sound", next ? "1" : "0"); } catch (_) {}
                     return next;
                   })}
-                  className={`flex-shrink-0 flex flex-col items-center justify-center gap-1 w-12 h-14 rounded-2xl border active:scale-95 transition-transform ${
+                  className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 h-12 rounded-2xl border active:scale-95 transition-transform ${
                     recWithSound ? "bg-[#00a9ff]/25 border-[#00a9ff]/60" : "bg-gray-800 border-white/15"
                   }`}>
                   {recWithSound
@@ -1763,11 +1790,7 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
                     : <><MicOff className="w-5 h-5 text-gray-500" /><span className="text-gray-500 text-[9px] font-bold leading-none">MUTE</span></>}
                 </button>
               )}
-              <button onClick={handleDone}
-                className="flex-1 h-14 bg-[#00a9ff] hover:bg-[#0090e0] active:scale-95 transition-transform text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-lg shadow-[#00a9ff]/30">
-                <CheckCircle className="w-5 h-5" />
-                <span className="text-sm">DONE — {shownCount} {unitLabel}</span>
-              </button>
+            </div>
             </div>
           </div>
         </>

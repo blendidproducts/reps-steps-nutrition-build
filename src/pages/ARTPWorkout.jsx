@@ -1439,7 +1439,7 @@ function ManualRepCounter({ onCount }) {
   const bump = (d) => setCount((c) => { const n = Math.max(0, c + d); onCount(n); return n; });
   return (
     <div className="fixed left-1/2 -translate-x-1/2 z-[99985]"
-      style={{ bottom: "calc(env(safe-area-inset-bottom, 0px) + 104px + var(--artp-cb-h, 0px))" }}>
+      style={{ bottom: "calc(var(--rt-bar-h, calc(env(safe-area-inset-bottom, 0px) + 96px + var(--artp-cb-h, 0px))) + 8px)" }}>
       <div className="bg-black/80 backdrop-blur-md border border-[#00a9ff]/40 rounded-2xl px-3 py-2 flex items-center gap-3 shadow-2xl">
         <button onClick={() => bump(-1)} aria-label="minus one rep"
           className="w-11 h-11 rounded-full bg-white/10 hover:bg-white/20 text-white text-2xl font-bold flex items-center justify-center active:scale-95">−</button>
