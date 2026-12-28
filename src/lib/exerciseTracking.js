@@ -609,11 +609,16 @@ export function makeArmPicker({ minAngle = 50 } = {}) {
  *  break a rep. Reads ~170 locked out, ~90 at a 90-degree elbow. */
 export function makeDipElbowMetric() {
   const pick = makeArmPicker({ minAngle: 50 });
-  const sBuf = [], aBuf = [];
+  const uBuf = [], aBuf = [];
   return (lm) => {
-    const s = bodyScale(lm);
-    if (s) { sBuf.push(s); if (sBuf.length > 15) sBuf.shift(); }
-    const a = pick(lm, sBuf.length ? median(sBuf) : null);
+    // 2026-12-28 (doc 72): no hip landmark anywhere in this reading. The ruler
+    // for the "leg on the arm" check is the arm's own upper-arm length (was
+    // bodyScale, which uses the hips when it can see them).
+    const u = [[11, 13], [12, 14]]
+      .filter(([a, b]) => Math.min(lm[a]?.visibility ?? 0, lm[b]?.visibility ?? 0) >= 0.5)
+      .map(([a, b]) => getDist(lm[a], lm[b]));
+    if (u.length) { uBuf.push(Math.max(...u)); if (uBuf.length > 45) uBuf.shift(); }
+    const a = pick(lm, uBuf.length ? p90(uBuf) * 1.6 : null);
     if (a == null) return null;
     aBuf.push(a);
     if (aBuf.length > 3) aBuf.shift();
@@ -1357,6 +1362,7 @@ export const EXERCISE_LIBRARY = [
     // on it thrown out. elbowAngle() averaged in the far arm, which MediaPipe
     // guesses onto the legs. getAngle stays as the plain fallback for tests.
     makeMetric: makeDipElbowMetric,
+    armOnlyPose: true,    // RepTracker: one clear arm is enough to track (doc 72)
     getAngle: (lm) => elbowAngle(lm),
     upThreshold: 150,     // locked out
     downThreshold: 100,   // elbow at ~90 (a side camera reads a true 90 as 90-100)

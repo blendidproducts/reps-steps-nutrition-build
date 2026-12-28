@@ -570,7 +570,17 @@ export default function RepTracker({ exerciseName, targetReps, onComplete, onClo
         // same existing bar to every detected pose, not just the first one,
         // before it counts toward the multi-person total.
         const KEY_PTS = [11, 12, 23, 24];
-        const poseConfidence = (p) => KEY_PTS.reduce((s, i) => s + (p?.[i]?.visibility ?? 0), 0) / KEY_PTS.length;
+        // 2026-12-28 (doc 72, JT: the hips "should not be related to the
+        // tricep dip"): this gate averaged shoulders AND hips, so a dip with
+        // the hips down behind the bench or hidden by the legs could read as
+        // "no person" and nothing counted. Arm-tracked exercises
+        // (config.armOnlyPose) also pass on one clearly seen arm.
+        const visAvg = (p, pts) => pts.reduce((s, i) => s + (p?.[i]?.visibility ?? 0), 0) / pts.length;
+        const poseConfidence = (p) => {
+          const torso = visAvg(p, KEY_PTS);
+          if (!exConfigRef.current?.armOnlyPose) return torso;
+          return Math.max(torso, visAvg(p, [11, 13, 15]), visAvg(p, [12, 14, 16]));
+        };
         const confidentPeople = rawPeople.filter((p) => poseConfidence(p) >= 0.35);
         const numPeople = confidentPeople.length;
 
