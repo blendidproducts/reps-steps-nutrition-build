@@ -78,6 +78,7 @@ const ALL_EXERCISES = [
   { name: "Diamond Push-Up", cue: "Side view · hands form a diamond · elbows tight",          emoji: "🔺", cameraTip: "Place phone on floor beside you" },
   { name: "Incline Push-Up", cue: "Side view · hands on elevated surface · lower chest",       emoji: "📈", cameraTip: "Place phone on floor beside you" },
   { name: "Decline Push-Up", cue: "Feet elevated · lower chest · full lockout",       emoji: "📉", cameraTip: "Phone low in front of your hands, or to your side to judge the elbow · hands and shoulders in frame", beta: true },
+  { name: "Pike Push-Up",    cue: "Hips high, upside-down V · head toward the floor · elbows to 90° · lock out", emoji: "🔻", cameraTip: "Phone on the floor to your side, 6–8 ft away · hands to hips in frame", beta: true },
   { name: "Tricep Dip",      cue: "Side view · lower until 90° elbow · full extension up",      emoji: "🪑", cameraTip: "Place phone at hip height to side" },
   // "Tricep Extension" removed (Round 14) — duplicated Tricep Dip in the builder
   // and isn't one of the 83 canonical DB exercises (no image, same elbow tracking).
@@ -121,7 +122,10 @@ const ABS_EXERCISES = ALL_EXERCISES.filter(e => e.group === "abs");
 // saved workout with a move AiRTP doesn't know adds it here instead of
 // dropping it.
 const CUSTOM_KEY = "artp_custom_exercises";
-const customEntry = (name) => ({
+// "Pike Press" typed in by hand before Pike Push-Up was on the list: camera too.
+const customEntry = (name) => /\bpike[\s-]*(press|push)/i.test(name) ? {
+  ...ALL_EXERCISES.find(e => e.name === "Pike Push-Up"), name, custom: true,
+} : ({
   name, custom: true, manual: true, emoji: "✍️",
   cue: "Your exercise · tap to count, or type your number",
   cameraTip: "No tracking — tap to count, or type your number",

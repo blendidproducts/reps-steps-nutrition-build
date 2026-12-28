@@ -688,6 +688,133 @@ export function makeDeclineMetric() {
   };
 }
 
+/** Pike push-up (2026-12-28, JT: "didn't count at all"). Reads 100 with the arms
+ *  locked out and ~60 at a 90-degree elbow, from the front or the side.
+ *
+ *  Why it needs its own signal. The hips are high, so the shoulders travel
+ *  FORWARD over the hands as much as down: at a 90-degree elbow they are still
+ *  at ~80% of their top height, and the push-up rep line is 65%. The old pike
+ *  config averaged both elbow angles and wanted 80 degrees, so a 90-degree rep
+ *  never counted, and one badly guessed far arm blocked the whole set.
+ *
+ *  Three cues, each measured against your own recent top:
+ *    arm   - straight-line shoulder-to-hand distance (shortens as you bend)
+ *    elbow - angle of the one arm the camera sees best
+ *    head  - head height above the hands (the head goes to the floor)
+ *  The reading averages the two that moved most, and both must have moved: a
+ *  nod moves only the head, a guessed arm moves only the arm.
+ *
+ *  Posture: hips above the shoulders, or, when the hips are out of frame, the
+ *  head hanging below them. Standing, kneeling or a flat plank gives no reading
+ *  and forgets the tops. So do hands that are still moving: bending over to
+ *  plant them is not a rep. x is scaled by the frame's aspect, because
+ *  a portrait phone otherwise distorts every angle and distance. */
+export function makePikeMetric(counter) {
+  const WINDOW_MS = 3000;
+  let tops = {}, sBuf = [], rBuf = [], hBuf = [], wBuf = [], ruler = null;
+  let pike = false, offRun = 0, onRun = 0, noHip = 0, frames = 0, side = null, swap = 0, lastT = 0;
+  const vis = (p) => p?.visibility ?? 0;
+  const clear = () => { tops = {}; sBuf = []; rBuf = []; hBuf = []; wBuf = []; ruler = null; frames = 0; side = null; swap = 0; };
+  // Recent high of one cue; falls at most 10%/s so a hold at the bottom keeps it.
+  const topOf = (key, v, now, dt) => {
+    const c = (tops[key] = tops[key] || { buf: [], top: null });
+    c.buf.push([now, v]);
+    while (c.buf.length > 3 && now - c.buf[0][0] > WINDOW_MS) c.buf.shift();
+    const hi = p90(c.buf.map((q) => q[1]));
+    c.top = c.top == null ? hi : Math.max(hi, c.top * Math.pow(0.9, dt));
+    return c.top;
+  };
+  return (lm) => {
+    if (Math.min(vis(lm[11]), vis(lm[12])) < 0.4) return null;
+    const a = counter && counter.aspect > 0 ? counter.aspect : 1;
+    const P = (i) => ({ x: lm[i].x * a, y: lm[i].y });
+    const now = performance.now();
+    const dt = lastT ? Math.min(0.5, (now - lastT) / 1000) : 0;
+    lastT = now;
+
+    const S = getMid(P(11), P(12));
+    const hipOk = Math.min(vis(lm[23]), vis(lm[24])) >= 0.4;
+    const shW = getDist(P(11), P(12)) * 1.35;
+    const torso = hipOk ? getDist(S, getMid(P(23), P(24))) : 0;
+    // Side-on without hips the shoulder width is a few pixels: no size this frame.
+    const sNow = hipOk ? Math.max(shW, torso) : 0;
+
+    const heads = [0, 7, 8].filter((i) => vis(lm[i]) >= 0.4).map((i) => lm[i].y);
+    const headY = heads.length ? median(heads) : null;
+
+    if (hipOk && sNow > 0.03) {
+      noHip = 0;
+      const up = (S.y - getMid(P(23), P(24)).y) / sNow;
+      onRun = up > 0.25 ? onRun + 1 : 0;
+      offRun = up < 0.1 ? offRun + 1 : 0;
+      if (onRun >= 3) pike = true;
+      else if (offRun >= 3) pike = false;
+    } else {
+      // Hips out of frame: an upside-down head says pike, a head above the
+      // shoulders says not. Neither seen keeps the last answer for ~3 s.
+      const reach = Math.max(lm[15].y, lm[16].y) - S.y;
+      const hang = headY != null && reach > 0.05 ? (headY - S.y) / reach : null;
+      onRun = hang != null && hang > 0.15 ? onRun + 1 : 0;
+      offRun = hang != null && hang < 0 ? offRun + 1 : 0;
+      noHip = hang == null ? noHip + 1 : 0;
+      if (onRun >= 3) pike = true;
+      else if (offRun >= 3 || noHip >= 45) pike = false;
+    }
+    if (!pike) { clear(); return null; }
+
+    if (sNow > 0.03) { sBuf.push(sNow); if (sBuf.length > 5) sBuf.shift(); }
+    // Short memory on purpose: from the front you move toward the lens as you
+    // go down, and the size has to follow within the rep. Hips never seen: use
+    // the first shoulder-to-hand distance as a fixed ruler.
+    if (!sBuf.length && !ruler) ruler = Math.max(getDist(P(11), P(15)), getDist(P(12), P(16)));
+    const scale = sBuf.length ? median(sBuf) : ruler;
+    if (!(scale > 0.03)) return null;
+
+    // One arm. Both hands are on the floor, so a wrist well above the other one
+    // is a guess; otherwise take the clearer arm and stick with it.
+    const ok = (s, e, w) => Math.min(vis(lm[s]), vis(lm[e]), vis(lm[w])) >= 0.4;
+    const L = ok(11, 13, 15), R = ok(12, 14, 16);
+    if (!L && !R) return null;
+    const vL = vis(lm[13]) + vis(lm[15]), vR = vis(lm[14]) + vis(lm[16]);
+    const dy = (lm[15].y - lm[16].y) / scale;
+    const best = L && R ? (Math.abs(dy) > 0.3 ? (dy > 0 ? 'L' : 'R') : vL >= vR ? 'L' : 'R') : L ? 'L' : 'R';
+    if (!side || (side === 'L' ? !L : !R)) { side = best; swap = 0; }
+    else if (best !== side && Math.abs(best === 'L' ? vL - vR : vR - vL) > 0.3) {
+      if (++swap >= 5) { side = best; swap = 0; }
+    } else swap = 0;
+    const [sh, el, wr] = side === 'L' ? [P(11), P(13), P(15)] : [P(12), P(14), P(16)];
+    if (wr.y - S.y < 0.1 * scale) return null;   // hands not under you
+
+    // Hands planted: the wrist has stayed put for the last ~10 frames (middle
+    // 80%, so a glitch frame doesn't wipe a set).
+    wBuf.push(wr);
+    if (wBuf.length > 10) wBuf.shift();
+    const spread = (k) => { const v = wBuf.map((q) => q[k]).sort((x, y) => x - y); return v[v.length - 2] - v[1]; };
+    if (wBuf.length < 10) return null;
+    if (Math.max(spread('x'), spread('y')) > 0.2 * scale) { tops = {}; rBuf = []; hBuf = []; frames = 0; return null; }
+
+    if (headY != null) { hBuf.push((wr.y - headY) / scale); if (hBuf.length > 3) hBuf.shift(); }
+
+    // Each cue as a dip: 0 at your top, 40 at a 90-degree elbow.
+    const dips = [];
+    const arm = getDist(sh, wr) / scale;
+    dips.push((1 - arm / topOf('arm', arm, now, dt)) / 0.29 * 40);
+    const ang = getAngle(sh, el, wr);
+    dips.push((topOf('elbow', ang, now, dt) - ang) / 80 * 40);
+    if (headY != null) {
+      const h = median(hBuf), ht = topOf('head', h, now, dt);
+      if (ht > 0.15) dips.push((1 - h / ht) / 0.45 * 40);
+    }
+    if (++frames < 8) return null;               // learn the top first
+    dips.sort((x, y) => y - x);
+    let dip = (Math.min(dips[0], 100) + dips[1]) / 2;
+    if (dips[1] < 12) dip = Math.min(dip, 10);   // one cue alone is not a rep
+    rBuf.push(100 - Math.max(0, Math.min(100, dip)));
+    if (rBuf.length > 3) rBuf.shift();
+    return median(rBuf);
+  };
+}
+
 /** Apparent body width in normalized image units — the raw signal the distance
  *  tracker measures. Averages shoulder width and hip width when both are
  *  visible, falls back to whichever one is. Returns null when neither is.
@@ -1105,17 +1232,30 @@ export const EXERCISE_LIBRARY = [
   {
     id: 'pike_pushup',
     name: 'Pike Push-Up',
-    keywords: ['pike push', 'pike push-up'],
+    // "Pike Press" used to match the L-Sit / Pike HOLD (keyword 'pike') and
+    // "Pike Press Push-Up" the regular push-up.
+    keywords: ['pike push', 'pike push-up', 'pike press', 'pike press push-up', 'pike press push up'],
     mode: 'reps',
     trackable: 'experimental',
     category: 'Push',
     color: '#f97316',
-    getAngle: (lm) => elbowAngle(lm),
-    upThreshold: 160,
-    downThreshold: 80,
+    // 2026-12-28 (doc 71): own metric, see makePikeMetric. 100 = locked out,
+    // ~60 = elbows at 90 degrees.
+    makeMetric: makePikeMetric,
+    fixedTop: 100,
+    relativeDepth: { arm: 0.86, rep: 0.70, partial: 0.80 },
+    transitFramesRequired: 0,
+    depthFramesRequired: 1,
+    getAngle: (lm) => shoulderHeightMetric(lm),
+    upThreshold: 86,
+    downThreshold: 3,
+    partialThreshold: 80,
+    minRepIntervalMs: 600,
     direction: 'down_then_up',
-    primaryJoint: 'Elbow',
-    formCues: ['Hips high — inverted V', 'Head toward floor', 'Shoulder press pattern'],
+    primaryJoint: 'Depth',
+    unit: '',
+    depthMeter: { top: 100, target: 70 },
+    formCues: ['Phone to your side, hands to hips in frame', 'Hips high: an upside-down V', 'Head toward the floor, elbows to 90°', 'Lock out at the top'],
   },
   {
     id: 'decline_pushup',
