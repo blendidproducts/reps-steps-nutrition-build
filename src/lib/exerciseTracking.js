@@ -1352,7 +1352,7 @@ export const EXERCISE_LIBRARY = [
   {
     id: 'tricep_dip',
     name: 'Tricep Dip',
-    keywords: ['tricep dip', 'chair dip', 'bench dip'],
+    keywords: ['tricep dip', 'triceps dip', 'chair dip', 'bench dip'],  // 'triceps dip' added 2026-12-28: it matched the untracked bar Dip
     mode: 'reps',
     trackable: true,
     category: 'Push',
